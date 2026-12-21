@@ -25,4 +25,6 @@ include(
     ":core:wellbeing",
     ":core:iconpack",
     ":core:profiles",
+    ":core:backup",
+    ":plugin-sdk",
 )
