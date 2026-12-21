@@ -1,4 +1,4 @@
 HSPLdev/mercury/launcher/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLdev/mercury/launcher/core/index/AlphabeticalIndexEngine;->buildSections(Ljava/util/List;)Ljava/util/List;
-HSPLdev/mercury/launcher/core/physics/WavePhysicsEngine;->computeWave(IFLdev/mercury/launcher/domain/model/Handedness;Ldev/mercury/launcher/core/physics/WaveConfig;)Ljava/util/List;
-HSPLdev/mercury/launcher/ui/MercuryHomeScreenKt;->MercuryHomeScreen(Ldev/mercury/launcher/ui/MercuryHomeUiState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+HSPLdev/mercury/launcher/core/physics/WavePhysicsEngine;->evaluateWave(FLjava/lang/Float;Ldev/mercury/launcher/domain/model/Handedness;Ldev/mercury/launcher/core/physics/WaveConfig;)Ldev/mercury/launcher/core/physics/WaveTransform;
+HSPLdev/mercury/launcher/ui/MercuryHomeScreenKt;->MercuryHomeScreen(Ldev/mercury/launcher/ui/MercuryHomeUiState;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
