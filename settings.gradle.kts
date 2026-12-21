@@ -23,4 +23,6 @@ include(
     ":core:search",
     ":core:notifications",
     ":core:wellbeing",
+    ":core:iconpack",
+    ":core:profiles",
 )
