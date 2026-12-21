@@ -21,4 +21,6 @@ include(
     ":core:index",
     ":core:physics",
     ":core:search",
+    ":core:notifications",
+    ":core:wellbeing",
 )
