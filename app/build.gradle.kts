@@ -12,8 +12,8 @@ android {
         applicationId = "dev.mercury.launcher"
         minSdk = 29
         targetSdk = 35
-        versionCode = 900
-        versionName = "0.9.0"
+        versionCode = 1000
+        versionName = "1.0.0"
     }
 
     buildTypes {

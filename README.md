@@ -1,46 +1,34 @@
-# Mercury
+# Mercury Launcher
 
-**Mercury** is an ultra-fluid, local-first Android launcher engineered with Specification-Driven Development (SpecDD), Test-Driven Development (TDD), and strict ~100% pure-Kotlin core test coverage.
+A fast, ergonomic, zero-telemetry Android home launcher engineered with Specification-Driven Development (SpecDD), Test-Driven Development (TDD), and 100% pure-Kotlin core line coverage.
 
-## Key Capabilities
+## Highlights
+- **Ergonomic Single-List Home & 120Hz Wave Scrollbar**: One-handed favorites, pop-up folders, draw-phase raised-cosine wave displacement (`Modifier.graphicsLayer`), full left/right handedness mirroring, and TalkBack `CustomAccessibilityAction` letter jumps.
+- **Unicode-Aware Indexing & Universal Search**: NFD normalization + Cyrillic/Greek/Nordic transliteration, T9/acronym/fuzzy ranking, offline recursive-descent calculator, unit & currency converter, and `!bang` search shortcuts.
+- **Calm Notifications & Usage Breaker**: Inline previews, scheduled notification digests, whitelist/mute rules, Android `REASON_LOCKDOWN` hard purge, gentle nudges, and optional strict launch delays.
+- **Icon Packs, Foldables & Private Space**: `appfilter.xml` icon pack resolution, adaptive monochrome with per-app opt-out, foldable/desktop posture layouts, Tasker context triggers, and Android 15/16 Private Space lock enforcement.
+- **Lossless Backups & Migration**: Property-tested `MercuryBackupV1` JSON/ZIP codec with Nova Launcher JSON and Niagara `.nlb` importers.
+- **Open Plugin Ecosystem**: Dual-licensed Apache-2.0 `:plugin-sdk` for weather, search, and calendar providers without adding network permissions to the core launcher.
 
-- **Ergonomic Wave Navigation:** Single-page vertical favorites list with a 120Hz/144Hz draw-phase alphabetical wave scrollbar, Fitts's Law edge pinning, left/right-handed mirroring, and granular haptic cadence.
-- **Pop-up Folders & Unlimited Widget Stacks:** Swipe-to-reveal contextual folders, shortcuts, inline notifications, and paged widget stacks isolated from scroll-interception traps.
-- **Universal Offline Search:** Instant fuzzy, T9, and Latin-transliterated search across apps, shortcuts, contacts, calendar, local files, built-in calculator, unit/currency conversions, and custom `!bang` web providers.
-- **Granular Notification Triage & Focus:** Inline replies, custom digest schedules, priority whitelist rules, pending-notification section, Android Lockdown purge, and Usage Breaker with optional strict focus delays.
-- **Icon Packs & Theming:** `appfilter.xml` and grayscale mask parsing, Icon Assistant override persistence, adaptive/monochrome theming, custom fonts, and Material You wallpaper color extraction.
-- **Foldable & Multi-Display Independence:** Separate favorite lists, layouts, widget stacks, and handedness per display posture (Cover, Inner, Connected Desktop) plus context profiles (Work, Focus, Sleep, Travel) and Tasker/Intent triggers.
-- **Open Backup & Apache-2.0 Plugin SDK:** Human-readable, schema-validated JSON/ZIP backup/restore, Nova and Niagara `.nlb` importers, and an Apache-2.0 decoupled plugin SDK for weather, search, and calendar providers.
-- **Zero Telemetry:** All indexing, ranking, notification triage, and profile switching run 100% on-device.
-
-## Architecture
-
-Mercury isolates all domain logic, indexing, physics, search, notification triage, wellbeing, icon packs, profiles, and backup serialization into pure-Kotlin JVM modules with zero Android framework imports:
-
-- `:domain` — Canonical models, narrow OS port interfaces, and shared fakes
-- `:core:index` — Unicode/ICU A–Z partitioning, transliteration, favorites, auto-hide foldered apps
-- `:core:physics` — 120Hz wave scrollbar geometry, spring physics, Fitts's Law hit-testing, haptic cadence
-- `:core:search` — Universal offline search (fuzzy, T9, transliteration, calculator, unit/currency, `!bangs`)
-- `:core:notifications` — Inline notification state, custom digest scheduler, whitelist/priority triage, lockdown purge
-- `:core:wellbeing` — Usage Breaker mindful nudges + optional strict launch delays & schedules
-- `:core:iconpack` — `appfilter.xml` & grayscale mask parser, Icon Assistant override store, monochrome fallback
-- `:core:profiles` — Foldable posture layouts, Work/Focus/Sleep/Travel profiles, Private Space visibility rules
-- `:core:backup` — Versioned JSON/ZIP backup codec + Nova & Niagara `.nlb` importers
-- `:plugin-sdk` — Apache-2.0 decoupled plugin contract & manifest validator
-- `:platform:android` — Thin OS adapters (`RoleManager`, `LauncherApps`, `AppWidgetHost`, `NotificationListenerService`, `MediaSessionManager`, `UsageStatsManager`, `WallpaperManager`, `VibrationEffect`)
-- `:ui` — Stateless Jetpack Compose UI & draw-phase wave rendering
-- `:app` — Android application shell, Baseline/Startup profiles, R8 full mode
+## Architecture (13 Modules)
+| Layer | Modules | Role |
+| :--- | :--- | :--- |
+| **Domain** | `:domain` | Pure-Kotlin immutable models & narrow OS port interfaces |
+| **Core Engines** | `:core:index`, `:core:physics`, `:core:search`, `:core:notifications`, `:core:wellbeing`, `:core:iconpack`, `:core:profiles`, `:core:backup` | Zero-Android deterministic business logic (100% line / >=95% branch Kover gate) |
+| **Plugin SDK** | `:plugin-sdk` | Apache-2.0 manifest validator, capability registry, and provider interfaces |
+| **Android Platform** | `:platform:android` | Thin OS adapters + Robolectric contract test suite |
+| **UI & App** | `:ui`, `:app` | Stateless Jetpack Compose UI, `MainActivity`, Play-Store-compliant manifest, R8 full mode, ART Baseline & Startup profiles |
 
 ## Verification Commands
-
 ```bash
-# Run all pure-Kotlin unit & property tests + enforce Kover coverage gates
-./gradlew test koverVerify
+# 1. Verify 15/15 SpecDD requirements traceability
+python3 scripts/check_traceability.py --strict-verified
 
-# Validate SpecDD traceability matrix and zero-attribution checks
-python3 scripts/check_traceability.py
+# 2. Run all JVM tests, Kover coverage gates, Robolectric contract tests, and APK build
+gradle test koverVerify koverLog :platform:android:testDebugUnitTest :ui:assembleDebug :app:assembleDebug --no-daemon
 ```
 
-## Licensing
-
-Core launcher modules are licensed under **GPL-3.0-only**. The `:plugin-sdk` module is licensed under **Apache-2.0**.
+## Compliance & Licensing
+- See [`docs/PLAY_STORE_COMPLIANCE.md`](docs/PLAY_STORE_COMPLIANCE.md) for Google Play Store Data Safety and permission justifications.
+- Core launcher modules are licensed under **GPL-3.0-only** ([`LICENSE`](LICENSE)).
+- `:plugin-sdk` is licensed under **Apache-2.0** ([`plugin-sdk/LICENSE`](plugin-sdk/LICENSE)).
