@@ -13,4 +13,4 @@ req_id,module,test_class,status
 @MER-PROF-02,:core:profiles,dev.mercury.launcher.core.profiles.PrivateSpacePolicyTest,VERIFIED
 @MER-BKP-01,:core:backup,dev.mercury.launcher.core.backup.BackupCodecAndImporterTest,VERIFIED
 @MER-PLG-01,:plugin-sdk,dev.mercury.launcher.pluginsdk.PluginManifestValidatorTest,VERIFIED
-@MER-OS-01,:platform:android,dev.mercury.launcher.platform.android.AndroidAdaptersTest,PLANNED
+@MER-OS-01,:platform:android,dev.mercury.launcher.platform.android.AndroidAdaptersTest,VERIFIED

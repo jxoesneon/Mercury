@@ -27,4 +27,5 @@ include(
     ":core:profiles",
     ":core:backup",
     ":plugin-sdk",
+    ":platform:android",
 )

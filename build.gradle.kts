@@ -23,7 +23,7 @@ val pureJvmModules = setOf(
 
 subprojects {
     group = "dev.mercury.launcher"
-    version = "0.6.0"
+    version = "0.7.0"
 
     plugins.withId("org.jetbrains.kotlin.jvm") {
         apply(plugin = "org.jetbrains.kotlinx.kover")
