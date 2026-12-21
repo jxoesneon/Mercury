@@ -18,4 +18,6 @@ rootProject.name = "Mercury"
 
 include(
     ":domain",
+    ":core:index",
+    ":core:physics",
 )

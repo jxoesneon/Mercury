@@ -1,8 +1,8 @@
 req_id,module,test_class,status
-@MER-IDX-01,:core:index,dev.mercury.launcher.core.index.AlphabeticalIndexTest,PLANNED
-@MER-IDX-02,:core:index,dev.mercury.launcher.core.index.HomeProjectionTest,PLANNED
-@MER-PHY-01,:core:physics,dev.mercury.launcher.core.physics.WavePhysicsTest,PLANNED
-@MER-PHY-02,:core:physics,dev.mercury.launcher.core.physics.HapticCadenceTest,PLANNED
+@MER-IDX-01,:core:index,dev.mercury.launcher.core.index.AlphabeticalIndexTest,VERIFIED
+@MER-IDX-02,:core:index,dev.mercury.launcher.core.index.HomeProjectionTest,VERIFIED
+@MER-PHY-01,:core:physics,dev.mercury.launcher.core.physics.WavePhysicsTest,VERIFIED
+@MER-PHY-02,:core:physics,dev.mercury.launcher.core.physics.HapticCadenceTest,VERIFIED
 @MER-SRCH-01,:core:search,dev.mercury.launcher.core.search.UniversalSearchEngineTest,PLANNED
 @MER-SRCH-02,:core:search,dev.mercury.launcher.core.search.UtilityAndBangParserTest,PLANNED
 @MER-NOTIF-01,:core:notifications,dev.mercury.launcher.core.notifications.NotificationTriageEngineTest,PLANNED
