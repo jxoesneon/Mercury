@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Mercury</string>
+    <string name="notification_listener_label">Mercury Inline Notifications</string>
+</resources>

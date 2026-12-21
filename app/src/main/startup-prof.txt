@@ -1,0 +1,4 @@
+Ldev/mercury/launcher/MainActivity;
+Ldev/mercury/launcher/platform/android/AndroidRoleAndCatalogAdapter;
+Ldev/mercury/launcher/core/index/AlphabeticalIndexEngine;
+Ldev/mercury/launcher/core/physics/WavePhysicsEngine;

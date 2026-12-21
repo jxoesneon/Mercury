@@ -28,4 +28,6 @@ include(
     ":core:backup",
     ":plugin-sdk",
     ":platform:android",
+    ":ui",
+    ":app",
 )
