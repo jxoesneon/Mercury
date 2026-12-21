@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mercury.launcher.dev/schemas/mercury-backup-v1.schema.json",
+  "title": "Mercury Backup Archive v1",
+  "type": "object",
+  "required": ["schemaVersion", "createdAtEpochMs", "favorites", "folders", "hiddenApps", "renamedApps", "profiles", "notificationRules", "wellbeingConfig", "searchBangs"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "createdAtEpochMs": { "type": "integer", "minimum": 0 },
+    "handedness": { "type": "string", "enum": ["RIGHT", "LEFT"] },
+    "favorites": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "appKeys", "hideMembersFromAllApps"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "appKeys": { "type": "array", "items": { "type": "string" } },
+          "hideMembersFromAllApps": { "type": "boolean" }
+        }
+      }
+    },
+    "hiddenApps": { "type": "array", "items": { "type": "string" } },
+    "renamedApps": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "posture", "favoriteKeys"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "posture": { "type": "string", "enum": ["PHONE_PORTRAIT", "FOLDABLE_COVER", "FOLDABLE_INNER", "DESKTOP_CONNECTED"] },
+          "favoriteKeys": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "notificationRules": {
+      "type": "object",
+      "required": ["digestIntervalMinutes", "whitelistMode", "whitelistedPackages", "mutedPackages"],
+      "properties": {
+        "digestIntervalMinutes": { "type": "integer", "minimum": 15, "maximum": 1440 },
+        "whitelistMode": { "type": "boolean" },
+        "whitelistedPackages": { "type": "array", "items": { "type": "string" } },
+        "mutedPackages": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "wellbeingConfig": {
+      "type": "object",
+      "required": ["enabled", "gentleNudgeMinutes", "strictLaunchDelaySeconds", "strictPackages"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "gentleNudgeMinutes": { "type": "integer", "minimum": 1, "maximum": 480 },
+        "strictLaunchDelaySeconds": { "type": "integer", "minimum": 0, "maximum": 120 },
+        "strictPackages": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "searchBangs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["trigger", "name", "urlTemplate"],
+        "properties": {
+          "trigger": { "type": "string", "pattern": "^![a-z0-9_-]+$" },
+          "name": { "type": "string", "minLength": 1 },
+          "urlTemplate": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

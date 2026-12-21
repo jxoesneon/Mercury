@@ -1,0 +1,16 @@
+req_id,module,test_class,status
+@MER-IDX-01,:core:index,dev.mercury.launcher.core.index.AlphabeticalIndexTest,PLANNED
+@MER-IDX-02,:core:index,dev.mercury.launcher.core.index.HomeProjectionTest,PLANNED
+@MER-PHY-01,:core:physics,dev.mercury.launcher.core.physics.WavePhysicsTest,PLANNED
+@MER-PHY-02,:core:physics,dev.mercury.launcher.core.physics.HapticCadenceTest,PLANNED
+@MER-SRCH-01,:core:search,dev.mercury.launcher.core.search.UniversalSearchEngineTest,PLANNED
+@MER-SRCH-02,:core:search,dev.mercury.launcher.core.search.UtilityAndBangParserTest,PLANNED
+@MER-NOTIF-01,:core:notifications,dev.mercury.launcher.core.notifications.NotificationTriageEngineTest,PLANNED
+@MER-NOTIF-02,:core:notifications,dev.mercury.launcher.core.notifications.NotificationTriageEngineTest,PLANNED
+@MER-WELL-01,:core:wellbeing,dev.mercury.launcher.core.wellbeing.UsageBreakerEngineTest,PLANNED
+@MER-ICON-01,:core:iconpack,dev.mercury.launcher.core.iconpack.IconPackResolverTest,PLANNED
+@MER-PROF-01,:core:profiles,dev.mercury.launcher.core.profiles.ProfileAndPostureEngineTest,PLANNED
+@MER-PROF-02,:core:profiles,dev.mercury.launcher.core.profiles.PrivateSpacePolicyTest,PLANNED
+@MER-BKP-01,:core:backup,dev.mercury.launcher.core.backup.BackupCodecAndImporterTest,PLANNED
+@MER-PLG-01,:plugin-sdk,dev.mercury.launcher.pluginsdk.PluginManifestValidatorTest,PLANNED
+@MER-OS-01,:platform:android,dev.mercury.launcher.platform.android.AndroidAdaptersTest,PLANNED
