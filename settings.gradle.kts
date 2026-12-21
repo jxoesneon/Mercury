@@ -20,4 +20,5 @@ include(
     ":domain",
     ":core:index",
     ":core:physics",
+    ":core:search",
 )
