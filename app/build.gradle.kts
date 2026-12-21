@@ -16,10 +16,37 @@ android {
         versionName = "1.0.0"
     }
 
+    val keystorePath = System.getenv("MERCURY_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("MERCURY_KEYSTORE_PASSWORD")
+    val keyAliasName = System.getenv("MERCURY_KEY_ALIAS")
+    val keyAliasPassword = System.getenv("MERCURY_KEY_PASSWORD")
+    val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasName.isNullOrBlank() &&
+        !keyAliasPassword.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyAliasPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
