@@ -29,6 +29,7 @@ android {
 
 dependencies {
     api(project(":domain"))
+    implementation(project(":plugin-sdk"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 

@@ -71,6 +71,33 @@ data class PluginCalendarAgendaItem(
     val endEpochMs: Long,
 )
 
+/** Kind hint for plugin-supplied searchable content; hosts map it onto search document kinds. */
+enum class PluginDocumentKind {
+    SHORTCUT,
+    CONTACT,
+    CALENDAR_EVENT,
+    LOCAL_FILE,
+    PLUGIN_ITEM,
+}
+
+/**
+ * Searchable content a plugin contributes to universal search. The host maps
+ * fields onto its internal search document type (plugin-sdk cannot depend on
+ * core:search), namespacing [id] by pluginId.
+ */
+data class PluginContentDocument(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val kind: PluginDocumentKind = PluginDocumentKind.PLUGIN_ITEM,
+    val deepLinkUri: String = "",
+) {
+    init {
+        require(id.isNotBlank()) { "id must not be blank" }
+        require(title.isNotBlank()) { "title must not be blank" }
+    }
+}
+
 interface MercuryPlugin {
     val manifest: PluginManifest
 }

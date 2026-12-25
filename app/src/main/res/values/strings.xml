@@ -1,4 +1,163 @@
 <resources>
     <string name="app_name">Mercury</string>
     <string name="notification_listener_label">Mercury Inline Notifications</string>
+    <string name="lockscreen_service_label">Mercury Screen Lock</string>
+    <string name="lockscreen_service_description">Allows Mercury to turn off the screen via a home-screen gesture. It observes no screen content and performs no other actions.</string>
+    <string name="lockscreen_service_hint">Enable Mercury Screen Lock in Accessibility settings first</string>
+    <string name="backup_transfer_label">Mercury Backup</string>
+    <string name="widget_picker_label">Add widget</string>
+    <string name="digest_channel_name">Notification digest</string>
+    <string name="digest_channel_description">Batched non-urgent notifications surfaced on your schedule.</string>
+    <string name="digest_notification_title" formatted="true">%1$d notifications in your digest</string>
+    <string name="backup_imported" formatted="true">Backup imported (%1$d favorites)</string>
+    <string name="backup_import_failed">Could not import this backup file</string>
+    <string name="backup_exported">Backup exported</string>
+    <string name="backup_export_failed">Backup export failed</string>
+    <string name="backup_confirm_title">Import backup?</string>
+    <string name="backup_confirm_counts" formatted="true">This backup contains %1$d favorites, %2$d folders, %3$d hidden apps and %4$d renames.</string>
+    <string name="backup_confirm_replaces">It replaces your current setup.</string>
+    <string name="backup_confirm_apply">Import</string>
+    <string name="backup_confirm_cancel">Cancel</string>
+    <string name="widget_added">Widget added</string>
+    <string name="widget_pick_failed">Widget hosting unavailable</string>
+    <string name="usage_nudge_format" formatted="true">You\'ve spent %1$d min in this app today</string>
+    <string name="strict_delay_format" formatted="true">%1$s — launching in %2$ds</string>
+    <string name="strict_delay_title">Take a moment</string>
+    <string name="strict_delay_cancel">Cancel</string>
+    <string name="popup_notifications">Notifications</string>
+    <string name="popup_no_notifications">No notifications</string>
+    <string name="popup_shortcuts">Shortcuts</string>
+    <string name="popup_no_shortcuts">No shortcuts</string>
+    <string name="popup_shortcuts_loading">Loading\u2026</string>
+    <string name="popup_shortcuts_need_home">Shortcut suggestions are available when Mercury is your home app</string>
+    <string name="popup_app_info">App info</string>
+    <string name="shortcut_open_failed">Couldn\'t open that shortcut</string>
+    <string name="settings_title">Mercury settings</string>
+    <string name="settings_section_permissions">Permissions</string>
+    <string name="settings_perm_notifications">Notification listener access</string>
+    <string name="settings_perm_notifications_desc">Reads notifications for inline alerts and scheduled digests.</string>
+    <string name="settings_perm_usage">Usage access</string>
+    <string name="settings_perm_usage_desc">Needed for Usage Breaker nudges and per-app launch stats.</string>
+    <string name="settings_perm_accessibility">Lock screen shortcut</string>
+    <string name="settings_perm_accessibility_desc">Accessibility service that lets a home-screen gesture turn off the screen.</string>
+    <string name="settings_perm_local_search">Contacts, calendar and files search</string>
+    <string name="settings_perm_local_search_desc">Lets universal search surface contacts, events and local files. All stays on-device. General file search works only on Android 9 and below; on newer versions only app shortcuts are included.</string>
+    <string name="settings_add_widget">Add a home widget</string>
+    <string name="settings_add_widget_desc">Pick and pin an app widget to the top of your home screen.</string>
+    <string name="settings_add_widget_action">Pick</string>
+    <string name="settings_private_space">Private space</string>
+    <string name="settings_private_space_locked">Detected — currently locked</string>
+    <string name="settings_private_space_unlocked">Detected — currently unlocked</string>
+    <string name="settings_private_space_action">Open</string>
+    <string name="settings_perm_home">Set as default home app</string>
+    <string name="settings_perm_home_desc">Ask Android to make Mercury your launcher.</string>
+    <string name="settings_open">Open</string>
+    <string name="status_granted">Granted</string>
+    <string name="status_not_granted">Not granted</string>
+    <string name="settings_section_home">Home</string>
+    <string name="settings_handedness">Handedness</string>
+    <string name="settings_handedness_desc">Which screen edge the alphabet rail sits on.</string>
+    <string name="settings_handedness_left">Left</string>
+    <string name="settings_handedness_right">Right</string>
+    <string name="settings_show_launch_metadata">Show launch metadata</string>
+    <string name="settings_show_launch_metadata_desc">Show per-app launch counts and last-launched times on home.</string>
+    <string name="settings_section_bangs">Search bangs</string>
+    <string name="settings_bangs_desc">Custom !bang shortcuts for universal search, e.g. !gh query.</string>
+    <string name="settings_bangs_none">No custom bangs yet</string>
+    <string name="settings_bang_delete">Delete</string>
+    <string name="settings_bang_add">Add a search bang</string>
+    <string name="settings_bang_add_desc">Define a trigger, name and URL template.</string>
+    <string name="settings_bang_add_action">Add</string>
+    <string name="settings_bang_dialog_title">Add search bang</string>
+    <string name="settings_bang_trigger">Trigger (e.g. !gh)</string>
+    <string name="settings_bang_name">Name</string>
+    <string name="settings_bang_url">URL template — must contain {q}</string>
+    <string name="settings_bang_invalid">Trigger must start with ! and the URL must contain {q}</string>
+    <string name="settings_bang_save">Save</string>
+    <string name="settings_bang_cancel">Cancel</string>
+    <string name="settings_section_hidden_apps">Hidden apps</string>
+    <string name="settings_hidden_apps_none">No hidden apps</string>
+    <string name="settings_unhide">Unhide</string>
+    <string name="settings_section_iconpack">Icon pack</string>
+    <string name="settings_iconpack_default">Default (adaptive icons)</string>
+    <string name="settings_iconpack_none">No icon packs installed</string>
+    <string name="settings_monochrome">Prefer monochrome icons</string>
+    <string name="settings_monochrome_desc">Use themed monochrome layers when icons are adaptive.</string>
+    <string name="settings_iconpack_reset_overrides">Reset icon overrides</string>
+    <string name="settings_iconpack_overrides_count_format" formatted="true">%1$d custom overrides</string>
+    <string name="settings_reset">Reset</string>
+    <string name="settings_section_backup">Backup</string>
+    <string name="settings_export_backup">Export backup</string>
+    <string name="settings_export_backup_desc">Write your layout and settings to a .mbk archive.</string>
+    <string name="settings_import_backup">Import backup</string>
+    <string name="settings_import_backup_desc">Restore favorites, folders and rules from a backup file.</string>
+    <string name="settings_export">Export</string>
+    <string name="settings_import">Import</string>
+    <string name="settings_section_wellbeing">Wellbeing</string>
+    <string name="settings_wellbeing_enabled">Usage Breaker enabled</string>
+    <string name="settings_wellbeing_enabled_desc">Gate app launches with gentle nudges and strict delays.</string>
+    <string name="settings_wellbeing_nudge_format" formatted="true">Gentle nudge after %1$d min/day per app</string>
+    <string name="settings_wellbeing_delay_format" formatted="true">Strict launch delay: %1$d s</string>
+    <string name="settings_wellbeing_quiet_start_format" formatted="true">Quiet hours start: %1$d:00</string>
+    <string name="settings_wellbeing_quiet_end_format" formatted="true">Quiet hours end: %1$d:00</string>
+    <string name="settings_section_notifications">Notifications</string>
+    <string name="settings_triage_digest_format" formatted="true">Digest interval: %1$d min</string>
+    <string name="settings_triage_whitelist">Whitelist mode</string>
+    <string name="settings_triage_whitelist_desc">Only whitelisted or urgent apps appear inline; everything else waits for the digest.</string>
+    <string name="settings_triage_minimal_badges">Minimal badges only</string>
+    <string name="settings_triage_minimal_badges_desc">Show badge counts without inline notification previews.</string>
+    <string name="settings_triage_muted_apps">Muted apps (never shown)</string>
+    <string name="settings_triage_whitelisted_apps">Whitelisted apps</string>
+    <string name="settings_section_usage_limits">Usage limits</string>
+    <string name="settings_usage_limits_desc">Checked apps are put in strict mode: launches wait out the delay above.</string>
+    <string name="settings_section_plugins">Plugins</string>
+    <string name="settings_plugins_note">Plugins are apps that extend Mercury with weather, search and calendar data. Every plugin stays off until you enable it here. Mercury itself never uses the network.</string>
+    <string name="settings_plugins_empty">No plugin providers found on this device.</string>
+    <string name="settings_plugins_invalid">Invalid manifest</string>
+    <string name="settings_plugins_network">Declares network use</string>
+    <string name="settings_plugins_enable">Enable</string>
+    <string name="settings_plugins_disable">Disable</string>
+    <string name="settings_plugins_enable_title">Enable %1$s?</string>
+    <string name="settings_plugins_enable_disclosure">While enabled, search text you type is sent to %1$s for plugin search results.</string>
+    <string name="settings_plugins_enable_network">This plugin declares that it uses the network.</string>
+    <string name="settings_plugins_no_weather">Mercury core has no network access, so no weather is shown unless a weather plugin is installed and enabled.</string>
+    <string name="glance_digest_count_format" formatted="true">%1$d in digest</string>
+    <string name="settings_section_profiles">Context profiles</string>
+    <string name="settings_profiles_desc">Named favorite sets with their own posture layout. The active profile replaces the home favorites until it is removed.</string>
+    <string name="settings_profiles_none">No context profiles — home shows your global favorites.</string>
+    <string name="settings_profiles_new">New profile</string>
+    <string name="settings_profiles_active">Active</string>
+    <string name="settings_profiles_use">Use</string>
+    <string name="settings_profiles_edit">Edit</string>
+    <string name="settings_profiles_delete">Delete</string>
+    <string name="settings_profiles_dialog_title">Context profile</string>
+    <string name="settings_profiles_name">Name</string>
+    <string name="settings_profiles_posture">Posture</string>
+    <string name="settings_profiles_favorites_format" formatted="true">%1$d favorites</string>
+    <string name="settings_posture_phone">Phone</string>
+    <string name="settings_posture_cover">Cover screen</string>
+    <string name="settings_posture_inner">Unfolded</string>
+    <string name="settings_posture_desktop">Desktop</string>
+    <string name="settings_profiles_switch_failed">Could not switch profile</string>
+    <string name="home_private_section">Private</string>
+    <string name="home_private_space_title">Private space</string>
+    <string name="home_private_space_locked">Locked — private apps hidden</string>
+    <string name="home_private_space_unlocked">Unlocked</string>
+    <string name="home_private_unlock">Unlock</string>
+    <string name="home_private_lock">Lock</string>
+    <string name="home_work_profile_title">Work profile</string>
+    <string name="home_work_paused">Paused</string>
+    <string name="home_work_running">Running</string>
+    <string name="home_work_resume">Resume</string>
+    <string name="home_work_pause">Pause</string>
+    <string name="home_archived_marker">Archived</string>
+    <string name="home_unarchive_started">Requesting unarchive…</string>
+    <string name="home_unarchive_accepted">Unarchive requested</string>
+    <string name="home_unarchive_failed">Unarchive unavailable</string>
+    <string name="home_assistant_unavailable">No assistant available</string>
+    <string name="settings_strict_apps">Strict mode apps</string>
+    <string name="settings_selected_count">%1$d selected</string>
+    <string name="settings_choose">Choose</string>
+    <string name="settings_collapse">Done</string>
+    <string name="widget_picker_empty">No installed app offers a home widget.</string>
 </resources>

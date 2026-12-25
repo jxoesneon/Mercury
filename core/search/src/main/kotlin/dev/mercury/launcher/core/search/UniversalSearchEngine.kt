@@ -17,6 +17,7 @@ data class SearchDocument(
     val subtitle: String = "",
     val kind: SearchDocumentKind,
     val usageWeight: Int = 0,
+    val targetUri: String = "",
 ) {
     init {
         require(id.isNotBlank()) { "id must not be blank" }

@@ -1,7 +1,10 @@
 package dev.mercury.launcher.core.index
 
 import dev.mercury.launcher.domain.model.AppEntry
+import dev.mercury.launcher.domain.model.HomeConfiguration
 import dev.mercury.launcher.domain.model.PopupFolder
+import dev.mercury.launcher.domain.model.PrivateSpacePreference
+import dev.mercury.launcher.domain.model.ProfileType
 import java.text.Normalizer
 
 object TextNormalizer {
@@ -67,6 +70,13 @@ data class HomeProjection(
     val hiddenCount: Int,
 )
 
+data class HomeSessionProjection(
+    val home: HomeProjection,
+    val waveSurface: WaveIndexSurface,
+    val showPrivateSpaceEntryPoint: Boolean,
+    val privateSpaceHiddenCount: Int,
+)
+
 object AlphabeticalIndexEngine {
     fun buildSections(apps: List<AppEntry>): List<AppSection> {
         val visible = apps.filterNot { it.isHidden }
@@ -114,6 +124,58 @@ object HomeProjectionEngine {
             popupFolders = folders,
             allAppsSections = sections,
             hiddenCount = hiddenCount,
+        )
+    }
+
+    /**
+     * Applies persistent [HomeConfiguration] renames and hidden keys onto a
+     * raw catalog. Config renames win over inline custom labels; config-hidden
+     * keys are OR-ed with [AppEntry.isHidden].
+     */
+    fun applyConfiguration(apps: List<AppEntry>, home: HomeConfiguration): List<AppEntry> =
+        apps.map { entry ->
+            val canonical = entry.key.toCanonicalId()
+            entry.copy(
+                customLabel = home.renamedApps[canonical] ?: entry.customLabel,
+                isHidden = entry.isHidden || canonical in home.hiddenAppKeys,
+            )
+        }
+
+    /**
+     * Full home/session projection for the active context: applies renames and
+     * hidden keys from [home], resolves favorites (the caller supplies the
+     * per-profile/posture favorite key order), auto-hides folder members,
+     * filters Private Space apps while locked, and flattens the result into
+     * the wave-scrollbar surface.
+     */
+    fun projectSession(
+        apps: List<AppEntry>,
+        home: HomeConfiguration,
+        privateSpace: PrivateSpacePreference = PrivateSpacePreference(),
+        favoriteKeys: List<String> = home.favoriteKeys,
+    ): HomeSessionProjection {
+        val configured = applyConfiguration(apps, home)
+
+        val privateSpaceHiddenCount = if (privateSpace.isLocked) {
+            configured.count { it.key.profileType == ProfileType.PRIVATE }
+        } else {
+            0
+        }
+        val visible =
+            if (privateSpace.isLocked) {
+                configured.filterNot { it.key.profileType == ProfileType.PRIVATE }
+            } else {
+                configured
+            }
+
+        val projection = project(visible, favoriteKeys, home.folders)
+        return HomeSessionProjection(
+            home = projection,
+            waveSurface = WaveIndexEngine.build(projection),
+            showPrivateSpaceEntryPoint =
+                privateSpace.hasPrivateProfile &&
+                    !(privateSpace.isLocked && privateSpace.entryPointHiddenWhenLocked),
+            privateSpaceHiddenCount = privateSpaceHiddenCount,
         )
     }
 }

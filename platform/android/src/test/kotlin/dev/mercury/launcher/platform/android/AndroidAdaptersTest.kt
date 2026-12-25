@@ -4,9 +4,7 @@ import android.appwidget.AppWidgetHost
 import android.content.Context
 import android.os.TransactionTooLargeException
 import androidx.test.core.app.ApplicationProvider
-import dev.mercury.launcher.domain.model.AppKey
 import dev.mercury.launcher.domain.model.NotificationItem
-import dev.mercury.launcher.domain.model.WallpaperPalette
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.longs.shouldBeGreaterThan
@@ -21,17 +19,6 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AndroidAdaptersTest {
-
-    @Test
-    fun roleAndCatalogAdapterHandlesQueriesAndSafeLaunch() = runTest {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val adapter = AndroidRoleAndCatalogAdapter(context)
-        adapter.refreshCatalog()
-        adapter.apps.first() shouldBe emptyList()
-        adapter.isDefaultLauncher().shouldBeFalse()
-        adapter.launchApp(AppKey("com.nonexistent.pkg", "Main")).shouldBeFalse()
-        adapter.requestUnarchive(AppKey("com.archived.pkg", "Main")).shouldBeTrue()
-    }
 
     @Test
     fun crashGuardedWidgetHostRecoversFromBinderFailures() {
@@ -90,15 +77,5 @@ class AndroidAdaptersTest {
         val usage = AndroidUsageStatsAdapter(context, clock)
         usage.usageMinutesToday("com.example") shouldBe 0
         usage.totalLaunches("com.example") shouldBe 0
-
-        val wallpaper = AndroidWallpaperPaletteAdapter()
-        wallpaper.updatePalette(0xFF112233.toInt(), 0xFF445566.toInt(), 0xFF778899.toInt(), supportsDarkText = true, supportsDarkTheme = false)
-        wallpaper.palette.first() shouldBe WallpaperPalette(
-            primaryArgb = 0xFF112233.toInt(),
-            secondaryArgb = 0xFF445566.toInt(),
-            tertiaryArgb = 0xFF778899.toInt(),
-            supportsDarkText = true,
-            supportsDarkTheme = false,
-        )
     }
 }

@@ -90,4 +90,24 @@ class PluginManifestValidatorTest {
         registry.unregister("missing.plugin").shouldBeFalse()
         PluginCapability.entries.size shouldBe 5
     }
+
+    @Test
+    fun `PluginContentDocument enforces non-blank id and title with kind defaults`() {
+        val doc = PluginContentDocument(
+            id = "doc-1",
+            title = "Release notes",
+            kind = PluginDocumentKind.LOCAL_FILE,
+            deepLinkUri = "mercury-plugin://docs/1",
+        )
+        doc.kind shouldBe PluginDocumentKind.LOCAL_FILE
+        doc.deepLinkUri shouldBe "mercury-plugin://docs/1"
+        PluginContentDocument(id = "x", title = "T").kind shouldBe PluginDocumentKind.PLUGIN_ITEM
+
+        io.kotest.assertions.throwables.shouldThrow<IllegalArgumentException> {
+            PluginContentDocument(id = "", title = "T")
+        }
+        io.kotest.assertions.throwables.shouldThrow<IllegalArgumentException> {
+            PluginContentDocument(id = "x", title = " ")
+        }
+    }
 }

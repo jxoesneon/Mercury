@@ -1,10 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Strictly on-device launcher app enumeration (no network transmission) -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!-- Opt-in: posting scheduled notification digests (API 33+ runtime permission) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Opt-in: local Usage Breaker nudges / strict launch delays -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Launcher-facing hidden/private profile visibility (Android 15+, normal level) -->
+    <uses-permission android:name="android.permission.ACCESS_HIDDEN_PROFILES" />
+
+    <!-- Opt-in: next-event glance accessory + calendar local search (dangerous runtime permission) -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
+    <!-- Opt-in: contacts local search (dangerous runtime permission) -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+
+    <!-- Opt-in: files local search on pre-29 devices (scoped storage covers 29+) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- Home-screen swipe-down gesture expands the notification shade -->
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+
     <application
+        android:name=".MercuryApplication"
         android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -15,7 +42,8 @@
             android:clearTaskOnLaunch="true"
             android:exported="true"
             android:launchMode="singleTask"
-            android:stateNotNeeded="true">
+            android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
@@ -23,6 +51,74 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Internal settings surface; opened only from the home header gear. -->
+        <activity
+            android:name=".MercurySettingsActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:parentActivityName=".MainActivity" />
+
+        <!-- Backup import by file extension (.mercury/.mbk/.nlb/.nlt) -->
+        <activity
+            android:name=".BackupTransferActivity"
+            android:exported="true"
+            android:label="@string/backup_transfer_label"
+            android:theme="@style/Theme.Mercury.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.mercury" />
+                <data android:pathPattern=".*\\.MERCURY" />
+                <data android:pathPattern=".*\\.mbk" />
+                <data android:pathPattern=".*\\.MBK" />
+                <data android:pathPattern=".*\\.nlb" />
+                <data android:pathPattern=".*\\.NLB" />
+                <data android:pathPattern=".*\\.nlt" />
+                <data android:pathPattern=".*\\.NLT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
+
+        <!-- Internal host-side widget pick/bind/configure flow -->
+        <activity
+            android:name=".WidgetPickActivity"
+            android:exported="false"
+            android:label="@string/widget_picker_label"
+            android:theme="@style/Theme.Mercury.Translucent" />
+
+        <!-- Package / profile / locale changes that invalidate catalog state -->
+        <receiver
+            android:name=".receivers.SystemStateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REMOVED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.PACKAGE_CHANGED" />
+                <data android:scheme="package" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROFILE_AVAILABLE" />
+                <action android:name="android.intent.action.PROFILE_UNAVAILABLE" />
+                <action android:name="android.intent.action.MANAGED_PROFILE_AVAILABLE" />
+                <action android:name="android.intent.action.MANAGED_PROFILE_UNAVAILABLE" />
+                <action android:name="android.intent.action.LOCALE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".MercuryNotificationListenerService"
@@ -32,6 +128,20 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <!-- Opt-in screen-lock gesture support (not an accessibility tool) -->
+        <service
+            android:name=".MercuryLockScreenAccessibilityService"
+            android:exported="false"
+            android:label="@string/lockscreen_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/mercury_lockscreen_service" />
         </service>
     </application>
 </manifest>

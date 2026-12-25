@@ -18,7 +18,19 @@ data class SearchBang(
 
 sealed interface UtilityResult {
     data class Calculation(val expression: String, val value: Double) : UtilityResult
-    data class Conversion(val formatted: String, val value: Double, val targetUnit: String) : UtilityResult
+
+    /**
+     * Unit/currency conversion. [isApproximateCurrency] is true when the
+     * conversion ran through the offline per-USD rates table — those rates
+     * are hardcoded approximations, so the UI labels them as such.
+     */
+    data class Conversion(
+        val formatted: String,
+        val value: Double,
+        val targetUnit: String,
+        val isApproximateCurrency: Boolean = false,
+    ) : UtilityResult
+
     data class BangRedirect(val bang: SearchBang, val resolvedUrl: String) : UtilityResult
 }
 
@@ -77,6 +89,7 @@ object UtilityAndBangParser {
         val from = match.groupValues[2].lowercase()
         val to = match.groupValues[3].lowercase()
 
+        var isCurrency = false
         val result = when {
             from in lengthToMeters && to in lengthToMeters ->
                 amount * lengthToMeters.getValue(from) / lengthToMeters.getValue(to)
@@ -84,12 +97,19 @@ object UtilityAndBangParser {
                 amount * massToKg.getValue(from) / massToKg.getValue(to)
             from == "c" && to == "f" -> amount * 9.0 / 5.0 + 32.0
             from == "f" && to == "c" -> (amount - 32.0) * 5.0 / 9.0
-            from in currencyRatesPerUsd && to in currencyRatesPerUsd ->
+            from in currencyRatesPerUsd && to in currencyRatesPerUsd -> {
+                isCurrency = true
                 amount / currencyRatesPerUsd.getValue(from) * currencyRatesPerUsd.getValue(to)
+            }
             else -> return null
         }
         val formatted = String.format(java.util.Locale.US, "%.4f %s", result, to)
-        return UtilityResult.Conversion(formatted = formatted, value = result, targetUnit = to)
+        return UtilityResult.Conversion(
+            formatted = formatted,
+            value = result,
+            targetUnit = to,
+            isApproximateCurrency = isCurrency,
+        )
     }
 
     private fun parseMath(expr: String): UtilityResult.Calculation? {

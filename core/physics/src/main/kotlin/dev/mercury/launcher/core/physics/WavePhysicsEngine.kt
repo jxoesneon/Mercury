@@ -36,6 +36,8 @@ object WavePhysicsEngine {
         pointerY: Float?,
         handedness: Handedness,
         config: WaveConfig = WaveConfig(),
+        /** 1 = full wave; 0 = at rest. Used to spring-settle after release. */
+        amplitude: Float = 1f,
     ): WaveTransform {
         if (pointerY == null || !pointerY.isFinite() || !itemCenterY.isFinite()) {
             return WaveTransform(translationXPx = 0f, scale = 1f, proximity = 0f)
@@ -46,9 +48,10 @@ object WavePhysicsEngine {
         }
         val normalized = distance / config.waveRadiusPx
         val proximity = (0.5f * (1f + cos(normalized * PI.toFloat()))).coerceIn(0f, 1f)
-        val magnitude = config.maxDisplacementPx * proximity
+        val amp = if (amplitude.isFinite()) amplitude.coerceIn(0f, 1f) else 1f
+        val magnitude = config.maxDisplacementPx * proximity * amp
         val signedTranslation = if (handedness == Handedness.RIGHT) -magnitude else magnitude
-        val scale = 1f + (config.maxScale - 1f) * proximity
+        val scale = 1f + (config.maxScale - 1f) * proximity * amp
         return WaveTransform(
             translationXPx = signedTranslation,
             scale = scale,

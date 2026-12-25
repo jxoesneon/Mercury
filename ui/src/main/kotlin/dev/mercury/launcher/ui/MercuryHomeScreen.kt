@@ -1,47 +1,111 @@
 package dev.mercury.launcher.ui
 
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetProviderInfo
+import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import dev.mercury.launcher.core.index.AppSection
+import dev.mercury.launcher.core.physics.SpringState
 import dev.mercury.launcher.core.physics.WaveConfig
 import dev.mercury.launcher.core.physics.WavePhysicsEngine
 import dev.mercury.launcher.core.search.UtilityResult
@@ -50,7 +114,125 @@ import dev.mercury.launcher.domain.model.AppKey
 import dev.mercury.launcher.domain.model.Handedness
 import dev.mercury.launcher.domain.model.NotificationItem
 import dev.mercury.launcher.domain.model.PopupFolder
+import dev.mercury.launcher.domain.model.ProfileType
+import dev.mercury.launcher.domain.model.WallpaperPalette
 import dev.mercury.launcher.domain.model.WidgetSlot
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Rail bucket that represents the favorites section at the top of the list. */
+const val MERCURY_FAVORITES_BUCKET: Char = '★'
+
+/** Tiles per row in an expanded popup folder's app grid. */
+private const val FOLDER_GRID_COLUMNS: Int = 4
+
+/** Vertical spacing between home LazyColumn rows; must match its arrangement. */
+private val HOME_LIST_ITEM_SPACING = 6.dp
+
+/** Vertical travel after a long-press that switches a favorite into reorder mode. */
+private val FAVORITE_REORDER_ACTIVATION = 24.dp
+
+/** Release velocity (px/s) that triggers the root swipe callbacks. */
+private const val HOME_FLING_VELOCITY_PX_PER_SEC: Float = 1500f
+
+/** Sampling window (ms) used to estimate the release velocity of a fling. */
+private const val HOME_FLING_VELOCITY_WINDOW_MS: Long = 100L
+
+/** Minimum vertical travel for a root-level swipe to count as a fling. */
+private val HOME_SWIPE_MIN_TRAVEL = 24.dp
+
+/** Horizontal travel that opens the app pop-up sheet on an app row. */
+private val APP_POPUP_SWIPE_DISTANCE = 72.dp
+
+/** The popup swipe only fires when horizontal travel clearly dominates. */
+private const val APP_POPUP_HORIZONTAL_DOMINANCE = 1.5f
+
+/**
+ * Additive, UI-layer search result for non-app hits (contacts, shortcuts, files,
+ * actions, deep links). [id] may be a canonical app id or an opaque deep-link id.
+ */
+enum class MercurySearchResultKind {
+    APP,
+    SHORTCUT,
+    CONTACT,
+    EVENT,
+    FILE,
+    ACTION,
+    PLUGIN,
+}
+
+data class MercurySearchResult(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val kind: MercurySearchResultKind = MercurySearchResultKind.APP,
+    val deepLink: String? = null,
+    val icon: ImageBitmap? = null,
+)
+
+/** Lightweight provider affordance rendered as a chip under search results. */
+data class MercurySearchProvider(
+    val id: String,
+    val label: String,
+    val trigger: String? = null,
+)
+
+/**
+ * One row in the merged search list: launcher apps and offline-source hits
+ * (contacts, calendar, files, shortcuts) interleaved by score with apps
+ * winning ties.
+ */
+sealed interface MercurySearchRow {
+    val stableKey: String
+
+    data class App(val app: AppEntry) : MercurySearchRow {
+        override val stableKey get() = "app:" + app.key.toCanonicalId()
+    }
+
+    data class Extra(val result: MercurySearchResult) : MercurySearchRow {
+        override val stableKey get() = "extra:" + result.id
+    }
+}
+
+/** Long-press context-menu actions emitted for app rows. */
+enum class AppAction {
+    FAVORITE,
+    UNFAVORITE,
+    RENAME,
+    HIDE,
+    APP_INFO,
+    /** Request an icon picker for this app (e.g. an icon-pack override). */
+    CHANGE_ICON,
+    /** Open the app pop-up sheet (notifications, shortcuts, app info). */
+    POPUP,
+}
+
+/** Long-press context-menu actions emitted for folder rows. */
+enum class FolderAction {
+    RENAME,
+    REMOVE,
+    /** Toggle whether folder members also appear in All Apps. */
+    TOGGLE_HIDE_MEMBERS,
+    /** Launch the widget picker targeting this folder. */
+    ADD_WIDGET,
+}
+
+/** Long-press context-menu actions emitted for folder member cells. */
+enum class FolderMemberAction {
+    /** Take the app out of the folder (it stays in All Apps). */
+    REMOVE,
+    /** Swap the member one slot earlier inside the folder. */
+    MOVE_EARLIER,
+    /** Swap the member one slot later inside the folder. */
+    MOVE_LATER,
+}
 
 data class MercuryHomeUiState(
     val clockLabel: String,
@@ -62,10 +244,87 @@ data class MercuryHomeUiState(
     val sections: List<AppSection> = emptyList(),
     val inlineNotifications: Map<String, List<NotificationItem>> = emptyMap(),
     val searchQuery: String = "",
-    val searchResults: List<AppEntry> = emptyList(),
+    /** Merged, score-ranked search rows (apps and offline sources interleaved). */
+    val searchRows: List<MercurySearchRow> = emptyList(),
     val utilityResult: UtilityResult? = null,
     val activeFolderId: String? = null,
+    // ---- additive fields (defaults keep existing callers source-compatible) ----
+    /** Wallpaper-derived palette; controls text/scrim contrast when set. */
+    val wallpaperPalette: WallpaperPalette? = null,
+    /** Canonical id -> app icon bitmap. Missing entries fall back to monograms. */
+    val appIcons: Map<String, ImageBitmap> = emptyMap(),
+    /** Canonical id -> unread badge count shown on the app icon. */
+    val badgeCounts: Map<String, Int> = emptyMap(),
+    /** Extra At-A-Glance slot labels (weather, agenda, etc.) under the date. */
+    val glanceAccessoryLabels: List<String> = emptyList(),
+    /** Show the contacts/calendar permission hint row while a query is active. */
+    val showSearchPermissionHint: Boolean = false,
+    /** Provider affordances (web/search hand-offs) rendered as chips. */
+    val searchProviders: List<MercurySearchProvider> = emptyList(),
+    /** Additional id -> app resolution map, e.g. for hidden folder members. */
+    val appsByCanonicalId: Map<String, AppEntry> = emptyMap(),
+    /** When true, rows show launch metadata when no notification is present. */
+    val showLaunchMetadata: Boolean = false,
+    // ---- private space / work profile rows ----
+    /** Private-space apps for their own trailing section; empty while locked. */
+    val privateApps: List<AppEntry> = emptyList(),
+    /** Header label for the private section (pre-localized by the host). */
+    val privateSectionLabel: String = "Private",
+    /** Trailing private-space lock/unlock row labels; null hides the row. */
+    val privateSpaceRowLabels: ProfileRowLabels? = null,
+    /** Trailing work-profile pause/resume row labels; null hides the row. */
+    val workProfileRowLabels: ProfileRowLabels? = null,
+    /** Marker text shown on archived apps (pre-localized by the host). */
+    val archivedLabel: String = "Archived",
 )
+
+/** Pre-localized texts for a trailing profile toggle row. */
+data class ProfileRowLabels(
+    val title: String,
+    val status: String,
+    val action: String,
+)
+
+private class HomeColors(
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textFaint: Color,
+    val accent: Color,
+    val scrim: Color,
+    val cardBackground: Color,
+    val outline: Color,
+)
+
+@Composable
+private fun rememberHomeColors(
+    palette: WallpaperPalette?,
+    hasWallpaper: Boolean,
+): HomeColors {
+    val darkText = palette?.supportsDarkText == true
+    return remember(darkText, hasWallpaper) {
+        if (darkText) {
+            HomeColors(
+                textPrimary = Color(0xFF10141B),
+                textSecondary = Color(0xFF3C4552),
+                textFaint = Color(0x8854606F),
+                accent = Color(0xFF2563C4),
+                scrim = if (hasWallpaper) Color(0x52FFFFFF) else Color(0xFFF6F7F9),
+                cardBackground = Color(0xDFFFFFFF),
+                outline = Color(0x663C4552),
+            )
+        } else {
+            HomeColors(
+                textPrimary = Color(0xFFF3F5F8),
+                textSecondary = Color(0xFFAAB2BE),
+                textFaint = Color(0x889EA7B4),
+                accent = Color(0xFF9AC5FF),
+                scrim = if (hasWallpaper) Color(0x660A0C10) else Color(0xFF0E1013),
+                cardBackground = Color(0xE61D2430),
+                outline = Color(0x66AAB2BE),
+            )
+        }
+    }
+}
 
 @Composable
 fun MercuryHomeScreen(
@@ -73,90 +332,466 @@ fun MercuryHomeScreen(
     onLaunchApp: (AppKey) -> Unit,
     onLaunchCanonicalId: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    onSelectBucket: (Char) -> Unit,
+    /** Bucket selected; [isSnapTarget] is true when the pick lands on a populated section. */
+    onSelectBucket: (Char, Boolean) -> Unit,
+    /** Fires when a rail scrub gesture ends (finger lifted or cancelled). */
+    onScrubEnd: () -> Unit = {},
     onToggleFolder: (String?) -> Unit,
     modifier: Modifier = Modifier,
+    // ---- additive parameters (defaults keep existing callers compatible) ----
+    /** Optional wallpaper; a dark fallback is used when null. */
+    wallpaper: Painter? = null,
+    /** Internal list state for anchor scrolling; host may hoist it. */
+    listState: LazyListState = rememberLazyListState(),
+    /**
+     * Independent list state for search results. Kept separate from [listState]
+     * so the home scroll position is preserved when the query clears.
+     */
+    searchListState: LazyListState = rememberLazyListState(),
+    /** Mixed-type search hit launches; defaults to canonical launches for APPs. */
+    onLaunchSearchResult: (MercurySearchResult) -> Unit = { result ->
+        if (result.kind == MercurySearchResultKind.APP) onLaunchCanonicalId(result.id)
+    },
+    /** Provider chip taps (e.g. hand "!g" searches to a web provider). */
+    onOpenSearchProvider: (MercurySearchProvider) -> Unit = {},
+    /** Optional settings affordance rendered in the header when non-null. */
+    onOpenSettings: (() -> Unit)? = null,
+    /** Optional notification-access affordance rendered when non-null. */
+    onOpenNotificationAccess: (() -> Unit)? = null,
+    /** Double-tap on the clock (e.g. lock-screen gesture); null disables. */
+    onClockDoubleTap: (() -> Unit)? = null,
+    /** IME "search" key press; host typically launches the top result. */
+    onSearchSubmit: () -> Unit = {},
+    /** Long-press context-menu actions on app rows (favorites + A-Z sections). */
+    onAppAction: (AppEntry, AppAction) -> Unit = { _, _ -> },
+    /** App rename confirm; null (empty field) clears the custom label. */
+    onRenameApp: (AppEntry, String?) -> Unit = { _, _ -> },
+    /** Long-press context-menu actions on folder rows. */
+    onFolderAction: (PopupFolder, FolderAction) -> Unit = { _, _ -> },
+    /** Folder rename confirm; null (empty field) resets the folder name. */
+    onRenameFolder: (PopupFolder, String?) -> Unit = { _, _ -> },
+    /** Long-press member ops inside an expanded folder. */
+    onFolderMemberAction: (PopupFolder, String, FolderMemberAction) -> Unit = { _, _, _ -> },
+    /**
+     * Creates a folder with the given (possibly null -> default) name holding
+     * [AppEntry]; replaces the old implicit "New folder" creation.
+     */
+    onCreateFolder: (AppEntry, String?) -> Unit = { _, _ -> },
+    /** appWidgetId -> host view for widgets embedded inside folders. */
+    folderWidgetViews: Map<Int, View> = emptyMap(),
+    /** Widget resize: (appWidgetId, new minHeightDp) persisted by the host. */
+    onResizeWidget: (appWidgetId: Int, minHeightDp: Int) -> Unit = { _, _ -> },
+    /** Utility card taps; wired for bang/web redirect results. */
+    onUtilityResultClick: (UtilityResult) -> Unit = {},
+    /** Add-to-folder picker confirm for an existing folder id. */
+    onAddToFolder: (AppEntry, String) -> Unit = { _, _ -> },
+    /** appWidgetId -> host view for widget slots rendered on the home surface. */
+    widgetViews: Map<Int, View> = emptyMap(),
+    /** Favorites reorder: emitted on drop as (fromIndex, toIndex). */
+    onReorderFavorite: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    /** Fast downward fling a child did not consume (e.g. expand the shade). */
+    onSwipeDown: () -> Unit = {},
+    /** Fast upward fling a child did not consume (e.g. focus search). */
+    onSwipeUp: () -> Unit = {},
+    /** "Remove widget" from a widget slot's long-press menu; arg is appWidgetId. */
+    onRemoveWidget: (appWidgetId: Int) -> Unit = {},
+    /**
+     * When true the system wallpaper is drawn behind this surface
+     * (`windowShowWallpaper`); the scrim stays translucent instead of falling
+     * back to the opaque placeholder background.
+     */
+    showsSystemWallpaper: Boolean = false,
+    /** Focus requester for the search field; hoisted so swipe-up can focus it. */
+    searchFocusRequester: FocusRequester = remember { FocusRequester() },
+    /** Inline notification preview tapped — host opens the posted notification. */
+    onOpenNotification: (NotificationItem) -> Unit = {},
+    /** Inline notification preview swiped/menu-dismissed. */
+    onDismissNotification: (NotificationItem) -> Unit = {},
+    /** Inline reply field submitted for a reply-capable notification. */
+    onReplyNotification: (NotificationItem, String) -> Unit = { _, _ -> },
+    /** Private-space lock/unlock row tapped. */
+    onTogglePrivateSpace: () -> Unit = {},
+    /** Work-profile pause/resume row tapped. */
+    onToggleWorkProfile: () -> Unit = {},
+    /** Archived app tapped — host runs the unarchive request instead of launch. */
+    onUnarchiveApp: (AppEntry) -> Unit = {},
+    /** Long-press on the search glyph — host launches the assistant. */
+    onAssistant: () -> Unit = {},
+    /** Permission hint row tapped — host opens app settings. */
+    onOpenSearchSettings: () -> Unit = {},
 ) {
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = Color(0xFF0E1013),
-        contentColor = Color(0xFFF3F5F8),
+    val hasWallpaper = wallpaper != null || showsSystemWallpaper
+    val colors = rememberHomeColors(state.wallpaperPalette, hasWallpaper)
+    val scope = rememberCoroutineScope()
+    var scrubBucket by remember { mutableStateOf<Char?>(null) }
+
+    val appsById = remember(state) {
+        buildMap {
+            state.sections.forEach { section ->
+                section.apps.forEach { put(it.key.toCanonicalId(), it) }
+            }
+            state.favorites.forEach { put(it.key.toCanonicalId(), it) }
+            state.searchRows.forEach { row ->
+                if (row is MercurySearchRow.App) put(row.app.key.toCanonicalId(), row.app)
+            }
+            state.privateApps.forEach { put(it.key.toCanonicalId(), it) }
+            putAll(state.appsByCanonicalId)
+        }
+    }
+
+    val favoriteIds = remember(state.favorites) {
+        state.favorites.mapTo(mutableSetOf()) { it.key.toCanonicalId() }
+    }
+
+    // Flat row model so rail buckets map to stable LazyColumn anchor indices.
+    // The '#' (non-alphabetic) section renders first so list order matches the
+    // rail's star -> '#' -> A-Z order; AlphabeticalIndexEngine keeps emitting
+    // '#' last and its pinned test is untouched.
+    val homeRows = remember(
+        state.favorites, state.folders, state.sections,
+        state.privateApps, state.privateSpaceRowLabels, state.workProfileRowLabels,
     ) {
-        Box(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 20.dp)) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        end = if (state.handedness == Handedness.RIGHT) 36.dp else 0.dp,
-                        start = if (state.handedness == Handedness.LEFT) 36.dp else 0.dp,
-                    ),
-            ) {
-                AtAGlanceHeader(
-                    clockLabel = state.clockLabel,
-                    subtitle = state.dateAndWeatherLabel,
-                    widgetCount = state.widgetSlots.size,
-                )
+        buildList<HomeRow> {
+            state.favorites.forEach { add(HomeRow.FavoriteRow(it)) }
+            state.folders.forEach { add(HomeRow.FolderRow(it)) }
+            state.sections
+                .sortedBy { if (it.key == '#') 0 else 1 }
+                .forEach { section ->
+                    add(HomeRow.SectionHeaderRow(section.key))
+                    section.apps.forEach { add(HomeRow.SectionAppRow(it)) }
+                }
+            // Private apps get their own trailing section while unlocked —
+            // never mixed into the A-Z sections above.
+            if (state.privateApps.isNotEmpty()) {
+                add(HomeRow.PrivateSectionHeaderRow)
+                state.privateApps.forEach { add(HomeRow.SectionAppRow(it)) }
+            }
+            if (state.privateSpaceRowLabels != null) add(HomeRow.PrivateSpaceRow)
+            if (state.workProfileRowLabels != null) add(HomeRow.WorkProfileRow)
+        }
+    }
+    // Widget slots render as ONE leading LazyColumn row: a horizontal pager
+    // with page dots, so rail anchors shift by at most one item regardless of
+    // how many widgets are placed.
+    val sortedWidgetSlots = remember(state.widgetSlots) {
+        state.widgetSlots
+            .sortedWith(compareBy(WidgetSlot::pageIndex).thenBy(WidgetSlot::appWidgetId))
+    }
+    val widgetRowCount = if (sortedWidgetSlots.isNotEmpty()) 1 else 0
+    val bucketAnchors = remember(homeRows, widgetRowCount) {
+        computeRailAnchors(homeRows, widgetRowCount)
+    }
+    // Niagara rail order: favorites star, '#', then A-Z.
+    val railBuckets = remember {
+        buildList {
+            add(MERCURY_FAVORITES_BUCKET)
+            add('#')
+            ('A'..'Z').forEach { add(it) }
+        }
+    }
+    // Bucket of the first visible list row, for the rail's passive highlight.
+    // derivedStateOf keeps recomposition scoped to actual bucket changes.
+    val scrollActiveBucket by remember(bucketAnchors) {
+        derivedStateOf {
+            val index = listState.firstVisibleItemIndex
+            bucketAnchors.entries
+                .filter { it.value <= index }
+                .maxByOrNull { it.value }?.key
+                ?: MERCURY_FAVORITES_BUCKET
+        }
+    }
+    val selectBucket: (Char, Boolean) -> Unit = { bucket, isSnapTarget ->
+        bucketAnchors[bucket]?.let { anchor ->
+            scope.launch { listState.animateScrollToItem(anchor) }
+        }
+        onSelectBucket(bucket, isSnapTarget)
+    }
 
-                Spacer(modifier = Modifier.height(16.dp))
+    // Every query change restarts the results list at the top; the home list
+    // keeps its own state so clearing the query restores the home position.
+    LaunchedEffect(state.searchQuery) {
+        if (state.searchQuery.isNotBlank()) searchListState.scrollToItem(0)
+    }
 
-                if (state.searchQuery.isNotBlank()) {
+    // System bars, display cutout and the IME inset pad the content column and
+    // the rail; the scrim/wallpaper layer underneath stays full-bleed.
+    val contentInsets = WindowInsets.statusBars
+        .union(WindowInsets.navigationBars)
+        .union(WindowInsets.displayCutout)
+        .union(WindowInsets.ime)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.scrim)
+            // Fast vertical flings that children leave unconsumed (e.g. over the
+            // header or when the list cannot scroll) fire the swipe callbacks;
+            // slow drags and real list scrolling stay with the LazyColumn.
+            .pointerInput(onSwipeUp, onSwipeDown) {
+                detectHomeSwipeFlings(onSwipeUp = onSwipeUp, onSwipeDown = onSwipeDown)
+            },
+    ) {
+        if (wallpaper != null) {
+            Image(
+                painter = wallpaper,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+            Box(modifier = Modifier.fillMaxSize().background(colors.scrim))
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(contentInsets)
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .padding(
+                    end = if (state.handedness == Handedness.RIGHT) 32.dp else 0.dp,
+                    start = if (state.handedness == Handedness.LEFT) 32.dp else 0.dp,
+                ),
+        ) {
+            AtAGlanceHeader(
+                clockLabel = state.clockLabel,
+                subtitle = state.dateAndWeatherLabel,
+                accessoryLabels = state.glanceAccessoryLabels,
+                colors = colors,
+                onSearchClick = { searchFocusRequester.requestFocus() },
+                onOpenSettings = onOpenSettings,
+                onOpenNotificationAccess = onOpenNotificationAccess,
+                onClockDoubleTap = onClockDoubleTap,
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (state.searchQuery.isNotBlank()) {
+                LazyColumn(
+                    state = searchListState,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     state.utilityResult?.let { result ->
-                        UtilityResultCard(result = result)
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(state.searchResults, key = { it.key.toCanonicalId() }) { app ->
-                            AppListRow(
-                                app = app,
-                                notifications = state.inlineNotifications[app.key.packageName].orEmpty(),
-                                onClick = { onLaunchApp(app.key) },
+                        item(key = "utility") {
+                            UtilityResultCard(
+                                result = result,
+                                colors = colors,
+                                onClick = { onUtilityResultClick(result) },
                             )
                         }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        items(state.favorites, key = { it.key.toCanonicalId() }) { app ->
-                            AppListRow(
-                                app = app,
-                                notifications = state.inlineNotifications[app.key.packageName].orEmpty(),
-                                onClick = { onLaunchApp(app.key) },
+                    items(
+                        state.searchRows,
+                        key = { it.stableKey },
+                    ) { row ->
+                        when (row) {
+                            is MercurySearchRow.App -> AppListRow(
+                                app = row.app,
+                                icon = state.appIcons[row.app.key.toCanonicalId()],
+                                badgeCount = state.badgeCounts[row.app.key.toCanonicalId()] ?: 0,
+                                notifications = state.inlineNotifications[row.app.key.packageName].orEmpty(),
+                                colors = colors,
+                                showLaunchMetadata = state.showLaunchMetadata,
+                                onClick = { onLaunchApp(row.app.key) },
+                                onOpenNotification = onOpenNotification,
+                                onDismissNotification = onDismissNotification,
+                                onReplyNotification = onReplyNotification,
+                                onPopup = { onAppAction(row.app, AppAction.POPUP) },
+                                popupSwipeRight = state.handedness == Handedness.RIGHT,
+                            )
+                            is MercurySearchRow.Extra -> ExtraSearchResultRow(
+                                result = row.result,
+                                colors = colors,
+                                onClick = { onLaunchSearchResult(row.result) },
                             )
                         }
-                        items(state.folders, key = { it.id }) { folder ->
-                            PopupFolderRow(
-                                folder = folder,
-                                expanded = state.activeFolderId == folder.id,
-                                onToggle = {
-                                    onToggleFolder(if (state.activeFolderId == folder.id) null else folder.id)
-                                },
-                                onLaunchCanonicalId = onLaunchCanonicalId,
+                    }
+                    if (state.showSearchPermissionHint) {
+                        item(key = "search-permission-hint") {
+                            SearchPermissionHintRow(
+                                colors = colors,
+                                onClick = onOpenSearchSettings,
+                            )
+                        }
+                    }
+                    if (state.searchProviders.isNotEmpty()) {
+                        item(key = "providers") {
+                            SearchProviderRow(
+                                providers = state.searchProviders,
+                                colors = colors,
+                                onOpenProvider = onOpenSearchProvider,
                             )
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("Search apps, math, units, or !bangs") },
-                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(HOME_LIST_ITEM_SPACING),
+                ) {
+                    if (sortedWidgetSlots.isNotEmpty()) {
+                        item(key = "widgets", contentType = "widget") {
+                            WidgetPagerRow(
+                                slots = sortedWidgetSlots,
+                                widgetViews = widgetViews,
+                                colors = colors,
+                                onRemoveWidget = onRemoveWidget,
+                                onResizeWidget = onResizeWidget,
+                            )
+                        }
+                    }
+                    itemsIndexed(
+                        items = homeRows,
+                        key = { _, row -> row.stableKey },
+                        contentType = { _, row -> row.contentType },
+                    ) { index, row ->
+                        when (row) {
+                            is HomeRow.SectionHeaderRow ->
+                                SectionHeader(letter = row.letter, colors = colors)
+                            HomeRow.PrivateSectionHeaderRow ->
+                                LabeledSectionHeader(
+                                    title = state.privateSectionLabel,
+                                    colors = colors,
+                                )
+                            HomeRow.PrivateSpaceRow -> {
+                                val labels = state.privateSpaceRowLabels
+                                if (labels != null) {
+                                    ProfileToggleRow(
+                                        labels = labels,
+                                        colors = colors,
+                                        onClick = onTogglePrivateSpace,
+                                    )
+                                }
+                            }
+                            HomeRow.WorkProfileRow -> {
+                                val labels = state.workProfileRowLabels
+                                if (labels != null) {
+                                    ProfileToggleRow(
+                                        labels = labels,
+                                        colors = colors,
+                                        onClick = onToggleWorkProfile,
+                                    )
+                                }
+                            }
+                            is HomeRow.FavoriteRow -> AppListRow(
+                                app = row.app,
+                                icon = state.appIcons[row.app.key.toCanonicalId()],
+                                badgeCount = state.badgeCounts[row.app.key.toCanonicalId()] ?: 0,
+                                notifications = state.inlineNotifications[row.app.key.packageName].orEmpty(),
+                                colors = colors,
+                                showLaunchMetadata = state.showLaunchMetadata,
+                                onClick = { onLaunchApp(row.app.key) },
+                                isFavorite = true,
+                                onAppAction = { action -> onAppAction(row.app, action) },
+                                onRename = { label -> onRenameApp(row.app, label) },
+                                folders = state.folders,
+                                onAddToFolder = { folderId -> onAddToFolder(row.app, folderId) },
+                                onCreateFolder = { name -> onCreateFolder(row.app, name) },
+                                // Favorites lead homeRows, so the flat index is
+                                // also the favorite slot index.
+                                reorderIndex = index,
+                                reorderCount = state.favorites.size,
+                                onReorder = onReorderFavorite,
+                                onOpenNotification = onOpenNotification,
+                                onDismissNotification = onDismissNotification,
+                                onReplyNotification = onReplyNotification,
+                                onPopup = { onAppAction(row.app, AppAction.POPUP) },
+                                popupSwipeRight = state.handedness == Handedness.RIGHT,
+                                onUnarchive = { onUnarchiveApp(row.app) },
+                                archivedLabel = state.archivedLabel,
+                            )
+                            is HomeRow.SectionAppRow -> AppListRow(
+                                app = row.app,
+                                icon = state.appIcons[row.app.key.toCanonicalId()],
+                                badgeCount = state.badgeCounts[row.app.key.toCanonicalId()] ?: 0,
+                                notifications = state.inlineNotifications[row.app.key.packageName].orEmpty(),
+                                colors = colors,
+                                showLaunchMetadata = state.showLaunchMetadata,
+                                onClick = { onLaunchApp(row.app.key) },
+                                isFavorite = row.app.key.toCanonicalId() in favoriteIds,
+                                onAppAction = { action -> onAppAction(row.app, action) },
+                                onRename = { label -> onRenameApp(row.app, label) },
+                                folders = state.folders,
+                                onAddToFolder = { folderId -> onAddToFolder(row.app, folderId) },
+                                onCreateFolder = { name -> onCreateFolder(row.app, name) },
+                                onOpenNotification = onOpenNotification,
+                                onDismissNotification = onDismissNotification,
+                                onReplyNotification = onReplyNotification,
+                                onPopup = { onAppAction(row.app, AppAction.POPUP) },
+                                popupSwipeRight = state.handedness == Handedness.RIGHT,
+                                onUnarchive = { onUnarchiveApp(row.app) },
+                                archivedLabel = state.archivedLabel,
+                            )
+                            is HomeRow.FolderRow -> PopupFolderRow(
+                                folder = row.folder,
+                                expanded = state.activeFolderId == row.folder.id,
+                                appsById = appsById,
+                                appIcons = state.appIcons,
+                                colors = colors,
+                                onToggle = {
+                                    onToggleFolder(
+                                        if (state.activeFolderId == row.folder.id) null else row.folder.id,
+                                    )
+                                },
+                                onLaunchCanonicalId = onLaunchCanonicalId,
+                                onFolderAction = { action -> onFolderAction(row.folder, action) },
+                                onRenameFolder = { name -> onRenameFolder(row.folder, name) },
+                                onFolderMemberAction = { id, memberAction ->
+                                    onFolderMemberAction(row.folder, id, memberAction)
+                                },
+                                folderWidgetViews = folderWidgetViews,
+                                onRemoveWidget = onRemoveWidget,
+                            )
+                        }
+                    }
+                }
             }
 
-            if (state.sections.isNotEmpty() && state.searchQuery.isBlank()) {
-                WaveAlphabetScrollbar(
-                    buckets = state.sections.map { it.key },
-                    handedness = state.handedness,
-                    onSelectBucket = onSelectBucket,
+            Spacer(modifier = Modifier.height(12.dp))
+
+            HomeSearchPill(
+                query = state.searchQuery,
+                onQueryChange = onSearchQueryChange,
+                providers = state.searchProviders,
+                colors = colors,
+                focusRequester = searchFocusRequester,
+                onOpenProvider = onOpenSearchProvider,
+                onSubmit = onSearchSubmit,
+                onAssistant = onAssistant,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (homeRows.isNotEmpty() && state.searchQuery.isBlank()) {
+            WaveAlphabetScrollbar(
+                buckets = railBuckets,
+                handedness = state.handedness,
+                onSelectBucket = selectBucket,
+                modifier = Modifier
+                    .align(
+                        if (state.handedness == Handedness.RIGHT) {
+                            Alignment.CenterEnd
+                        } else {
+                            Alignment.CenterStart
+                        },
+                    )
+                    .fillMaxHeight(0.75f)
+                    .width(32.dp)
+                    .windowInsetsPadding(contentInsets),
+                activeBuckets = bucketAnchors.keys,
+                accentColor = colors.accent,
+                textColor = colors.textSecondary,
+                // While scrubbing the pointer position drives the highlight;
+                // otherwise mirror the first visible section.
+                highlightedBucket = if (scrubBucket == null) scrollActiveBucket else null,
+                onActiveBucketChange = { bucket ->
+                    scrubBucket = bucket
+                    if (bucket == null) onScrubEnd()
+                },
+            )
+
+            scrubBucket?.let { bucket ->
+                Box(
                     modifier = Modifier
                         .align(
                             if (state.handedness == Handedness.RIGHT) {
@@ -165,8 +800,1071 @@ fun MercuryHomeScreen(
                                 Alignment.CenterStart
                             },
                         )
-                        .fillMaxHeight(0.75f)
-                        .width(32.dp),
+                        .padding(
+                            end = if (state.handedness == Handedness.RIGHT) 44.dp else 0.dp,
+                            start = if (state.handedness == Handedness.LEFT) 44.dp else 0.dp,
+                        )
+                        .size(56.dp)
+                        .background(colors.cardBackground, CircleShape)
+                        .semantics {
+                            contentDescription = "Jumping to section " +
+                                if (bucket == MERCURY_FAVORITES_BUCKET) "favorites" else bucket.toString()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = bucket.toString(),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Root-level vertical flings (swipe up / swipe down)
+// ---------------------------------------------------------------------------
+
+/**
+ * Fires [onSwipeUp]/[onSwipeDown] for fast vertical flings the children did not
+ * consume. This runs on the root Box — the last node to see each event — so a
+ * drag the LazyColumn actually scrolled marks its events consumed and wins;
+ * only flings over non-scrolling surfaces (header, spacers, a fully-scrolled
+ * list edge, or when content fits without scrolling) trigger the callbacks.
+ * Tradeoff: a fling that scrolls the list, or one swallowed by an edge
+ * overscroll effect, never reaches here — by design.
+ */
+private suspend fun PointerInputScope.detectHomeSwipeFlings(
+    onSwipeUp: () -> Unit,
+    onSwipeDown: () -> Unit,
+) {
+    val minTravelPx = HOME_SWIPE_MIN_TRAVEL.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        // (uptimeMillis, y) samples for a sliding release-velocity estimate.
+        val samples = ArrayDeque<Pair<Long, Float>>()
+        fun record(change: PointerInputChange) {
+            samples.addLast(change.uptimeMillis to change.position.y)
+            while (
+                samples.size > 1 &&
+                change.uptimeMillis - samples.first().first > HOME_FLING_VELOCITY_WINDOW_MS
+            ) {
+                samples.removeFirst()
+            }
+        }
+        record(down)
+        var consumedByChild = false
+        var absDx = 0f
+        var absDy = 0f
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) {
+                if (
+                    !consumedByChild &&
+                    absDy >= minTravelPx &&
+                    absDy > absDx &&
+                    samples.size >= 2
+                ) {
+                    val (startT, startY) = samples.first()
+                    val dtMs = (change.uptimeMillis - startT).coerceAtLeast(1)
+                    val velocityY = (change.position.y - startY) * 1000f / dtMs
+                    when {
+                        velocityY >= HOME_FLING_VELOCITY_PX_PER_SEC -> onSwipeDown()
+                        velocityY <= -HOME_FLING_VELOCITY_PX_PER_SEC -> onSwipeUp()
+                    }
+                }
+                break
+            }
+            val delta = change.positionChangeIgnoreConsumed()
+            absDx += abs(delta.x)
+            absDy += abs(delta.y)
+            if (change.isConsumed) consumedByChild = true
+            record(change)
+        }
+    }
+}
+
+/**
+ * Horizontal swipe on an app row that opens the app pop-up sheet. Runs on the
+ * Main pass so a child that consumed the drag — the inline notification
+ * preview's dismiss swipe — reports zero unconsumed travel and cannot trigger
+ * the popup. Vertical travel aborts the gesture so list scrolling is never
+ * intercepted, and taps/long-presses are unaffected (they never reach the
+ * distance threshold).
+ */
+private suspend fun PointerInputScope.detectPopupSwipe(
+    swipeRight: Boolean,
+    onPopup: () -> Unit,
+) {
+    val distancePx = with(density) { APP_POPUP_SWIPE_DISTANCE.toPx() }
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var accumX = 0f
+        var accumY = 0f
+        var fired = false
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            // Unconsumed deltas only: a child (notification swipe, reorder
+            // drag) that claimed the movement must not open the popup.
+            accumX += change.positionChange().x
+            accumY += change.positionChangeIgnoreConsumed().y
+            val wantedSign = if (swipeRight) 1f else -1f
+            val horizontal = accumX * wantedSign
+            if (
+                !fired &&
+                horizontal >= distancePx &&
+                horizontal > abs(accumY) * APP_POPUP_HORIZONTAL_DOMINANCE
+            ) {
+                fired = true
+                change.consume()
+                onPopup()
+                break
+            }
+            // Clearly vertical travel belongs to the LazyColumn.
+            if (
+                abs(accumY) >= distancePx &&
+                abs(accumY) > abs(accumX) * APP_POPUP_HORIZONTAL_DOMINANCE
+            ) {
+                break
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Flat row model for the favorites + alphabetized all-apps list
+// ---------------------------------------------------------------------------
+
+internal sealed interface HomeRow {
+    val stableKey: String
+    val contentType: String
+
+    data class FavoriteRow(val app: AppEntry) : HomeRow {
+        override val stableKey get() = "fav:" + app.key.toCanonicalId()
+        override val contentType get() = "app"
+    }
+
+    data class SectionAppRow(val app: AppEntry) : HomeRow {
+        override val stableKey get() = "all:" + app.key.toCanonicalId()
+        override val contentType get() = "app"
+    }
+
+    data class FolderRow(val folder: PopupFolder) : HomeRow {
+        override val stableKey get() = "folder:" + folder.id
+        override val contentType get() = "folder"
+    }
+
+    data class SectionHeaderRow(val letter: Char) : HomeRow {
+        override val stableKey get() = "header:$letter"
+        override val contentType get() = "header"
+    }
+
+    /** Trailing "Private" section header shown while private space is unlocked. */
+    data object PrivateSectionHeaderRow : HomeRow {
+        override val stableKey get() = "header:private"
+        override val contentType get() = "header"
+    }
+
+    /** Trailing private-space lock/unlock toggle row. */
+    data object PrivateSpaceRow : HomeRow {
+        override val stableKey get() = "profile:private"
+        override val contentType get() = "profile-toggle"
+    }
+
+    /** Trailing work-profile pause/resume toggle row. */
+    data object WorkProfileRow : HomeRow {
+        override val stableKey get() = "profile:work"
+        override val contentType get() = "profile-toggle"
+    }
+}
+
+/**
+ * Rail bucket -> LazyColumn anchor index. The favorites bucket anchors to the
+ * widget pager row ([widgetRowCount] is 1 when the pager renders, else 0);
+ * each letter anchors to its section header's row index shifted by the same
+ * offset. First occurrence wins so a duplicated header cannot shadow an
+ * earlier anchor.
+ */
+internal fun computeRailAnchors(rows: List<HomeRow>, widgetRowCount: Int): Map<Char, Int> {
+    val anchors = mutableMapOf(MERCURY_FAVORITES_BUCKET to widgetRowCount)
+    rows.forEachIndexed { index, row ->
+        if (row is HomeRow.SectionHeaderRow) {
+            anchors.putIfAbsent(row.letter, index + widgetRowCount)
+        }
+    }
+    return anchors
+}
+
+// ---------------------------------------------------------------------------
+// Header: Niagara-style outlined clock, date/weather, slots and affordances
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun AtAGlanceHeader(
+    clockLabel: String,
+    subtitle: String,
+    accessoryLabels: List<String>,
+    colors: HomeColors,
+    onSearchClick: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
+    onOpenNotificationAccess: (() -> Unit)?,
+    onClockDoubleTap: (() -> Unit)?,
+) {
+    val strokeWidth = with(LocalDensity.current) { 1.6.dp.toPx() }
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = clockLabel,
+                modifier = if (onClockDoubleTap != null) {
+                    Modifier.pointerInput(Unit) {
+                        detectTapGestures(onDoubleTap = { onClockDoubleTap() })
+                    }
+                } else {
+                    Modifier
+                },
+                style = MaterialTheme.typography.displayLarge.copy(
+                    fontSize = 72.sp,
+                    fontWeight = FontWeight.Light,
+                    drawStyle = Stroke(width = strokeWidth, join = StrokeJoin.Round),
+                ),
+                color = colors.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+            )
+            accessoryLabels.forEach { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            SearchPill(colors = colors, onClick = onSearchClick)
+            if (onOpenSettings != null || onOpenNotificationAccess != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onOpenNotificationAccess != null) {
+                        GlyphButton(
+                            kind = HeaderGlyph.BELL,
+                            description = "Notification access",
+                            colors = colors,
+                            onClick = onOpenNotificationAccess,
+                        )
+                    }
+                    if (onOpenSettings != null) {
+                        GlyphButton(
+                            kind = HeaderGlyph.GEAR,
+                            description = "Launcher settings",
+                            colors = colors,
+                            onClick = onOpenSettings,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchPill(colors: HomeColors, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(colors.cardBackground)
+            .border(1.dp, colors.outline, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { contentDescription = "Search" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SearchGlyph(color = colors.textPrimary, glyphSize = 12.dp)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(text = "Search", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+    }
+}
+
+private enum class HeaderGlyph { GEAR, BELL }
+
+@Composable
+private fun GlyphButton(
+    kind: HeaderGlyph,
+    description: String,
+    colors: HomeColors,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .background(colors.cardBackground)
+            .border(1.dp, colors.outline, CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { this.contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(15.dp)) {
+            val c = colors.textPrimary
+            val r = size.minDimension / 2f
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val stroke = Stroke(width = r * 0.22f)
+            when (kind) {
+                HeaderGlyph.GEAR -> {
+                    for (i in 0 until 6) {
+                        val a = i * PI / 3.0
+                        drawLine(
+                            color = c,
+                            start = Offset(cx + cos(a).toFloat() * r * 0.62f, cy + sin(a).toFloat() * r * 0.62f),
+                            end = Offset(cx + cos(a).toFloat() * r * 0.98f, cy + sin(a).toFloat() * r * 0.98f),
+                            strokeWidth = stroke.width,
+                        )
+                    }
+                    drawCircle(color = c, radius = r * 0.52f, style = stroke)
+                }
+                HeaderGlyph.BELL -> {
+                    val p = Path().apply {
+                        moveTo(cx - r * 0.7f, cy + r * 0.35f)
+                        lineTo(cx + r * 0.7f, cy + r * 0.35f)
+                        lineTo(cx + r * 0.5f, cy - r * 0.1f)
+                        quadraticTo(cx + r * 0.5f, cy - r * 0.75f, cx, cy - r * 0.75f)
+                        quadraticTo(cx - r * 0.5f, cy - r * 0.75f, cx - r * 0.5f, cy - r * 0.1f)
+                        close()
+                    }
+                    drawPath(p, color = c)
+                    drawCircle(color = c, radius = r * 0.18f, center = Offset(cx, cy + r * 0.62f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchGlyph(color: Color, glyphSize: Dp) {
+    Canvas(modifier = Modifier.size(glyphSize)) {
+        val r = size.minDimension / 2f
+        val strokeWidth = r * 0.28f
+        drawCircle(
+            color = color,
+            radius = r * 0.62f,
+            center = Offset(r * 0.78f, r * 0.78f),
+            style = Stroke(width = strokeWidth),
+        )
+        drawLine(
+            color = color,
+            start = Offset(r * 1.24f, r * 1.24f),
+            end = Offset(r * 1.86f, r * 1.86f),
+            strokeWidth = strokeWidth,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sections / rows
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun SectionHeader(letter: Char, colors: HomeColors) {
+    Text(
+        text = letter.toString(),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.accent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, start = 4.dp)
+            .semantics { contentDescription = "Section $letter" },
+    )
+}
+
+/** Same look as [SectionHeader] but for a word label (e.g. "Private"). */
+@Composable
+private fun LabeledSectionHeader(title: String, colors: HomeColors) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = colors.accent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, start = 4.dp)
+            .semantics { contentDescription = "Section $title" },
+    )
+}
+
+/** Trailing lock/unlock or pause/resume row for secondary profiles. */
+@Composable
+private fun ProfileToggleRow(
+    labels: ProfileRowLabels,
+    colors: HomeColors,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.cardBackground)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = labels.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = labels.status,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+        }
+        Text(
+            text = labels.action,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.accent,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppListRow(
+    app: AppEntry,
+    icon: ImageBitmap?,
+    badgeCount: Int,
+    notifications: List<NotificationItem>,
+    colors: HomeColors,
+    showLaunchMetadata: Boolean,
+    onClick: () -> Unit,
+    isFavorite: Boolean? = null,
+    onAppAction: (AppAction) -> Unit = {},
+    onRename: (String?) -> Unit = {},
+    folders: List<PopupFolder> = emptyList(),
+    onAddToFolder: (String) -> Unit = {},
+    /** "New folder" name prompt confirm; null keeps the default name. */
+    onCreateFolder: (String?) -> Unit = {},
+    /** Favorite slot index; >= 0 enables long-press-drag reorder for this row. */
+    reorderIndex: Int = -1,
+    /** Number of favorites; bounds the drop target for reorder. */
+    reorderCount: Int = 0,
+    /** Emitted on drop after a reorder drag: (fromIndex, toIndex). */
+    onReorder: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    /** Inline notification preview interactions. */
+    onOpenNotification: (NotificationItem) -> Unit = {},
+    onDismissNotification: (NotificationItem) -> Unit = {},
+    onReplyNotification: (NotificationItem, String) -> Unit = { _, _ -> },
+    /**
+     * Horizontal swipe that opens the app pop-up sheet; null disables it.
+     * [popupSwipeRight] picks the direction (true = swipe right, used when the
+     * rail sits on the right edge).
+     */
+    onPopup: (() -> Unit)? = null,
+    popupSwipeRight: Boolean = true,
+    /** Unarchive request for archived apps; tap routes here instead of launch. */
+    onUnarchive: (() -> Unit)? = null,
+    /** Marker text for archived apps. */
+    archivedLabel: String = "Archived",
+) {
+    // Sensitive-redacted payloads never reach the UI; filter again here so a
+    // caller that forgets cannot leak them.
+    val notif = notifications.firstOrNull { !it.isSensitiveRedacted }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var renameDialogVisible by remember { mutableStateOf(false) }
+    var folderDialogVisible by remember { mutableStateOf(false) }
+    // Long-press handling for every menu-capable row lives in one detector
+    // inside combinedClickable: it must sit innermost to win the Main-pass
+    // race, consume the down/up so no other handler fires, open the menu on
+    // release (a menu opened mid-hold is dismissed by the release itself),
+    // and — for favorite-strip rows only — turn a drag past
+    // FAVORITE_REORDER_ACTIVATION into a reorder instead of the menu.
+    var reorderDragging by remember { mutableStateOf(false) }
+    var reorderDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var rowHeightPx by remember { mutableFloatStateOf(0f) }
+    Box(modifier = Modifier.zIndex(if (reorderDragging) 1f else 0f)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { rowHeightPx = it.height.toFloat() }
+                .graphicsLayer {
+                    translationY = if (reorderDragging) reorderDragOffsetY else 0f
+                }
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    if (reorderDragging) colors.cardBackground else Color.Transparent,
+                )
+                .then(
+                    if (reorderDragging) {
+                        Modifier.border(1.dp, colors.accent, RoundedCornerShape(10.dp))
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (onPopup != null) {
+                        Modifier.pointerInput(popupSwipeRight) {
+                            detectPopupSwipe(popupSwipeRight) { onPopup() }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .combinedClickable(
+                    onClick = {
+                        // Archived apps cannot launch; a tap requests
+                        // unarchive through the host instead.
+                        if (app.isArchived && onUnarchive != null) {
+                            onUnarchive()
+                        } else {
+                            onClick()
+                        }
+                    },
+                    onLongClick = null,
+                )
+                .then(
+                    if (isFavorite != null) {
+                        Modifier.pointerInput(reorderIndex, reorderCount) {
+                            val activationPx = FAVORITE_REORDER_ACTIVATION.toPx()
+                            val spacingPx = HOME_LIST_ITEM_SPACING.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                // Manual long-press wait: same semantics as
+                                // awaitLongPressOrCancellation (bail on up /
+                                // consume / touch-slop movement, succeed on
+                                // timeout) but lets us
+                                // consume the down so combinedClickable — which
+                                // sits outside this detector — cannot also
+                                // handle the gesture.
+                                var holdDistance = Offset.Zero
+                                var cancelled = false
+                                withTimeoutOrNull(
+                                    viewConfiguration.longPressTimeoutMillis,
+                                ) {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes
+                                            .firstOrNull { it.id == down.id }
+                                        when {
+                                            change == null -> {
+                                                cancelled = true
+                                                return@withTimeoutOrNull
+                                            }
+                                            !change.pressed -> {
+                                                cancelled = true
+                                                return@withTimeoutOrNull
+                                            }
+                                            change.isConsumed -> {
+                                                cancelled = true
+                                                return@withTimeoutOrNull
+                                            }
+                                            else -> {
+                                                val d = change.positionChange()
+                                                if (d != Offset.Zero) {
+                                                    holdDistance += d
+                                                    if (holdDistance.getDistance() >
+                                                        viewConfiguration.touchSlop
+                                                    ) {
+                                                        cancelled = true
+                                                        return@withTimeoutOrNull
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (cancelled) return@awaitEachGesture
+                                down.consume()
+                                var accumulated = 0f
+                                var dragging = false
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes
+                                            .firstOrNull { it.id == down.id }
+                                            ?: continue
+                                        if (!change.pressed) {
+                                            // Consume the up so combinedClickable
+                                            // cannot turn a long-press release
+                                            // into a click.
+                                            change.consume()
+                                            break
+                                        }
+                                        val delta = change.positionChange()
+                                        if (delta == Offset.Zero) continue
+                                        accumulated += delta.y
+                                        // Claim vertical movement so the list
+                                        // cannot scroll while a favorite is held.
+                                        change.consume()
+                                        // Only favorite-strip rows reorder;
+                                        // other rows just hold for the menu.
+                                        if (reorderIndex >= 0 && !dragging &&
+                                            abs(accumulated) >= activationPx
+                                        ) {
+                                            dragging = true
+                                            reorderDragging = true
+                                            menuExpanded = false
+                                        }
+                                        if (dragging) reorderDragOffsetY = accumulated
+                                    }
+                                    if (dragging) {
+                                        val pitch = (rowHeightPx + spacingPx)
+                                            .coerceAtLeast(1f)
+                                        val target = (reorderIndex +
+                                            (reorderDragOffsetY / pitch).roundToInt())
+                                            .coerceIn(0, (reorderCount - 1).coerceAtLeast(0))
+                                        if (target != reorderIndex) {
+                                            onReorder(reorderIndex, target)
+                                        }
+                                    } else {
+                                        // Long-press released without a drag:
+                                        // this detector consumed the down, so
+                                        // combinedClickable's long-click never
+                                        // fires — open the menu here instead.
+                                        menuExpanded = true
+                                    }
+                                } finally {
+                                    reorderDragging = false
+                                    reorderDragOffsetY = 0f
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(vertical = 4.dp, horizontal = 4.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = buildString {
+                        append(app.effectiveLabel)
+                        if (badgeCount > 0) append(", $badgeCount unread")
+                        notif?.let { append(", ${it.title}: ${it.text}") }
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+        AppIconBox(
+            canonicalId = app.key.toCanonicalId(),
+            label = app.effectiveLabel,
+            icon = icon,
+            badgeCount = badgeCount,
+            profileType = app.key.profileType,
+            colors = colors,
+            size = 40.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = app.effectiveLabel,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Normal,
+                color = colors.textPrimary,
+                maxLines = 1,
+            )
+            if (app.isArchived) {
+                Text(
+                    text = archivedLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textFaint,
+                )
+            }
+            when {
+                notif != null -> InlineNotificationPreview(
+                    item = notif,
+                    colors = colors,
+                    onOpen = { onOpenNotification(notif) },
+                    onDismiss = { onDismissNotification(notif) },
+                    onReply = { text -> onReplyNotification(notif, text) },
+                )
+                showLaunchMetadata -> {
+                    val meta = buildList {
+                        if (app.launchCount > 0) add("${app.launchCount} launches")
+                        if (app.isArchived) add("archived")
+                        if (app.isHidden) add("hidden")
+                    }.joinToString(" • ")
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textFaint,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        }
+        if (isFavorite != null) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                if (isFavorite) {
+                    DropdownMenuItem(
+                        text = { Text("Remove from favorites") },
+                        onClick = {
+                            menuExpanded = false
+                            onAppAction(AppAction.UNFAVORITE)
+                        },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Add to favorites") },
+                        onClick = {
+                            menuExpanded = false
+                            onAppAction(AppAction.FAVORITE)
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Add to folder") },
+                    onClick = {
+                        menuExpanded = false
+                        folderDialogVisible = true
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    onClick = {
+                        menuExpanded = false
+                        renameDialogVisible = true
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Change icon") },
+                    onClick = {
+                        menuExpanded = false
+                        onAppAction(AppAction.CHANGE_ICON)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Hide app") },
+                    onClick = {
+                        menuExpanded = false
+                        onAppAction(AppAction.HIDE)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("App info") },
+                    onClick = {
+                        menuExpanded = false
+                        onAppAction(AppAction.APP_INFO)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Pop-up") },
+                    onClick = {
+                        menuExpanded = false
+                        onAppAction(AppAction.POPUP)
+                    },
+                )
+            }
+        }
+    }
+    if (renameDialogVisible) {
+        RenameFieldDialog(
+            title = "Rename app",
+            initialValue = app.effectiveLabel,
+            colors = colors,
+            onDismiss = { renameDialogVisible = false },
+            onConfirm = { label ->
+                renameDialogVisible = false
+                onRename(label)
+                onAppAction(AppAction.RENAME)
+            },
+        )
+    }
+    if (folderDialogVisible) {
+        AddToFolderDialog(
+            folders = folders,
+            colors = colors,
+            onDismiss = { folderDialogVisible = false },
+            onSelect = { folderId ->
+                folderDialogVisible = false
+                onAddToFolder(folderId)
+            },
+            onCreateFolder = { name ->
+                folderDialogVisible = false
+                onCreateFolder(name)
+            },
+        )
+    }
+}
+
+/**
+ * Inline notification preview inside an app row: tap opens the notification,
+ * horizontal swipe or the Dismiss button dismisses it, and reply-capable
+ * notifications expand an inline reply field. Callers must already filter
+ * [NotificationItem.isSensitiveRedacted] items out.
+ */
+@Composable
+private fun InlineNotificationPreview(
+    item: NotificationItem,
+    colors: HomeColors,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    onReply: (String) -> Unit,
+) {
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var replyOpen by remember { mutableStateOf(false) }
+    var replyText by remember { mutableStateOf("") }
+    val dismissThreshold = with(LocalDensity.current) { 96.dp.toPx() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.cardBackground.copy(alpha = 0.6f))
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (abs(offsetX) > dismissThreshold) onDismiss() else offsetX = 0f
+                    },
+                    onDragCancel = { offsetX = 0f },
+                ) { change, dragAmount ->
+                    change.consume()
+                    offsetX = (offsetX + dragAmount)
+                        .coerceIn(-dismissThreshold * 1.5f, dismissThreshold * 1.5f)
+                }
+            }
+            .graphicsLayer { translationX = offsetX }
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+                if (item.text.isNotBlank()) {
+                    Text(
+                        text = item.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                    )
+                }
+            }
+            if (item.hasReplyAction && !replyOpen) {
+                TextButton(onClick = { replyOpen = true }) {
+                    Text(
+                        text = "Reply",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                    )
+                }
+            }
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "Dismiss",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textFaint,
+                )
+            }
+        }
+        if (replyOpen) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = replyText,
+                    onValueChange = { replyText = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Reply…", style = MaterialTheme.typography.bodySmall) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (replyText.isNotBlank()) {
+                                onReply(replyText)
+                                replyText = ""
+                                replyOpen = false
+                            }
+                        },
+                    ),
+                )
+                TextButton(
+                    onClick = {
+                        if (replyText.isNotBlank()) {
+                            onReply(replyText)
+                            replyText = ""
+                            replyOpen = false
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "Send",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddToFolderDialog(
+    folders: List<PopupFolder>,
+    colors: HomeColors,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+    onCreateFolder: (String?) -> Unit = {},
+) {
+    var newFolderPrompt by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBackground,
+        title = { Text(text = "Add to folder", color = colors.textPrimary) },
+        text = {
+            Column {
+                folders.forEach { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelect(folder.id) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "${folder.name}, ${folder.appKeys.size} apps"
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = folder.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${folder.appKeys.size} apps",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { newFolderPrompt = true }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "+ New folder",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.accent,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+    if (newFolderPrompt) {
+        RenameFieldDialog(
+            title = "New folder",
+            initialValue = "",
+            colors = colors,
+            onDismiss = { newFolderPrompt = false },
+            onConfirm = { name ->
+                newFolderPrompt = false
+                onCreateFolder(name)
+            },
+        )
+    }
+}
+
+@Composable
+private fun RenameFieldDialog(
+    title: String,
+    initialValue: String,
+    colors: HomeColors,
+    onDismiss: () -> Unit,
+    onConfirm: (String?) -> Unit,
+) {
+    var value by remember { mutableStateOf(initialValue) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBackground,
+        title = { Text(text = title, color = colors.textPrimary) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                placeholder = { Text("Default name") },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(value.trim().takeIf { it.isNotEmpty() }) },
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun AppIconBox(
+    canonicalId: String,
+    label: String,
+    icon: ImageBitmap?,
+    badgeCount: Int,
+    profileType: ProfileType,
+    colors: HomeColors,
+    size: Dp,
+) {
+    Box(modifier = Modifier.size(size)) {
+        if (icon != null) {
+            Image(
+                bitmap = icon,
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(size / 4)),
+            )
+        } else {
+            Monogram(label = label, seed = canonicalId, modifier = Modifier.fillMaxSize())
+        }
+        ProfileBadge(profileType = profileType, modifier = Modifier.align(Alignment.BottomEnd))
+        if (badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(16.dp)
+                    .background(Color(0xFFC5424E), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (badgeCount > 9) "9+" else badgeCount.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    color = Color.White,
                 )
             }
         }
@@ -174,178 +1872,973 @@ fun MercuryHomeScreen(
 }
 
 @Composable
-private fun AtAGlanceHeader(
-    clockLabel: String,
-    subtitle: String,
-    widgetCount: Int,
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+private fun Monogram(label: String, seed: String, modifier: Modifier = Modifier) {
+    val hue = (seed.hashCode() and 0x7FFFFFFF) % 360
+    Box(
+        modifier = modifier.background(
+            brush = SolidColor(Color.hsv(hue.toFloat(), 0.45f, 0.45f)),
+            shape = RoundedCornerShape(10.dp),
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            text = clockLabel,
-            style = MaterialTheme.typography.displaySmall,
-            fontWeight = FontWeight.Light,
-        )
-        Text(
-            text = if (widgetCount > 0) "$subtitle • $widgetCount widgets" else subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFFAAB2BE),
+            text = label.firstOrNull()?.uppercase() ?: "#",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFFF3F5F8),
         )
     }
 }
 
 @Composable
-private fun UtilityResultCard(result: UtilityResult) {
+private fun ProfileBadge(profileType: ProfileType, modifier: Modifier = Modifier) {
+    val (tag, bg) = when (profileType) {
+        ProfileType.PERSONAL -> return
+        ProfileType.WORK -> "W" to Color(0xFF5B7EC4)
+        ProfileType.PRIVATE -> "P" to Color(0xFF7A5BC4)
+        ProfileType.CLONE -> "C" to Color(0xFF4E9E8E)
+    }
+    Box(
+        modifier = modifier
+            .size(14.dp)
+            .background(bg, CircleShape)
+            .border(1.dp, Color(0xFF0E1013), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = tag,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+            color = Color.White,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PopupFolderRow(
+    folder: PopupFolder,
+    expanded: Boolean,
+    appsById: Map<String, AppEntry>,
+    appIcons: Map<String, ImageBitmap>,
+    colors: HomeColors,
+    onToggle: () -> Unit,
+    onLaunchCanonicalId: (String) -> Unit,
+    onFolderAction: (FolderAction) -> Unit = {},
+    onRenameFolder: (String?) -> Unit = {},
+    onFolderMemberAction: (String, FolderMemberAction) -> Unit = { _, _ -> },
+    folderWidgetViews: Map<Int, View> = emptyMap(),
+    onRemoveWidget: (Int) -> Unit = {},
+) {
+    val folderInfo = buildList {
+        add("${folder.appKeys.size} apps")
+        if (folder.hideMembersFromAllApps) add("members hidden")
+        if (folder.widgetIds.isNotEmpty()) {
+            add("${folder.widgetIds.size} widget" + if (folder.widgetIds.size > 1) "s" else "")
+        }
+    }.joinToString(" • ")
+
+    var menuExpanded by remember { mutableStateOf(false) }
+    var renameDialogVisible by remember { mutableStateOf(false) }
+    var memberMenuFor by remember { mutableStateOf<String?>(null) }
+    Box {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.cardBackground, RoundedCornerShape(12.dp))
+                .combinedClickable(
+                    onClick = onToggle,
+                    onLongClick = { menuExpanded = true },
+                )
+                .padding(12.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = buildString {
+                        append(folder.name)
+                        append(if (expanded) ", expanded" else ", collapsed")
+                        append(", $folderInfo")
+                    }
+                },
+        ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FolderPreviewIcon(
+                folder = folder,
+                appsById = appsById,
+                appIcons = appIcons,
+                colors = colors,
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = folderInfo,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                )
+            }
+            Text(
+                text = if (expanded) "▾" else "▸",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.textSecondary,
+            )
+        }
+        if (expanded) {
+            Spacer(modifier = Modifier.height(8.dp))
+            folder.appKeys.chunked(FOLDER_GRID_COLUMNS).forEach { rowKeys ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    rowKeys.forEach { canonicalId ->
+                        val member = appsById[canonicalId]
+                        val memberIndex = folder.appKeys.indexOf(canonicalId)
+                        Box(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .combinedClickable(
+                                        onClick = { onLaunchCanonicalId(canonicalId) },
+                                        onLongClick = { memberMenuFor = canonicalId },
+                                    )
+                                    .padding(vertical = 6.dp, horizontal = 2.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = buildString {
+                                            append(member?.effectiveLabel ?: canonicalId.substringBefore('/'))
+                                            if (member?.isHidden == true) append(", hidden")
+                                        }
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                AppIconBox(
+                                    canonicalId = canonicalId,
+                                    label = member?.effectiveLabel ?: canonicalId.substringBefore('/'),
+                                    icon = appIcons[canonicalId],
+                                    badgeCount = 0,
+                                    profileType = member?.key?.profileType ?: ProfileType.PERSONAL,
+                                    colors = colors,
+                                    size = 40.dp,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = member?.effectiveLabel ?: canonicalId.substringBefore('/'),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontStyle = if (member == null) FontStyle.Italic else FontStyle.Normal,
+                                    color = if (member?.isHidden == true) colors.textFaint else colors.textPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = memberMenuFor == canonicalId,
+                                onDismissRequest = { memberMenuFor = null },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove from folder") },
+                                    onClick = {
+                                        memberMenuFor = null
+                                        onFolderMemberAction(
+                                            canonicalId, FolderMemberAction.REMOVE,
+                                        )
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move earlier") },
+                                    enabled = memberIndex > 0,
+                                    onClick = {
+                                        memberMenuFor = null
+                                        onFolderMemberAction(
+                                            canonicalId, FolderMemberAction.MOVE_EARLIER,
+                                        )
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move later") },
+                                    enabled = memberIndex >= 0 &&
+                                        memberIndex < folder.appKeys.size - 1,
+                                    onClick = {
+                                        memberMenuFor = null
+                                        onFolderMemberAction(
+                                            canonicalId, FolderMemberAction.MOVE_LATER,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    repeat(FOLDER_GRID_COLUMNS - rowKeys.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+            // Widgets bound to this folder render inside the expanded view;
+            // they never appear on the home surface itself.
+            folder.widgetIds.forEach { widgetId ->
+                Spacer(modifier = Modifier.height(8.dp))
+                val hostView = folderWidgetViews[widgetId]
+                if (hostView == null) {
+                    MissingWidgetCard(colors) { onRemoveWidget(widgetId) }
+                } else {
+                    WidgetSlotCard(
+                        view = hostView,
+                        colors = colors,
+                        minHeightDp = 140,
+                        appWidgetId = widgetId,
+                        onRemove = { onRemoveWidget(widgetId) },
+                    )
+                }
+            }
+        }
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Rename folder") },
+                onClick = {
+                    menuExpanded = false
+                    renameDialogVisible = true
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (folder.hideMembersFromAllApps) {
+                            "Show members in All Apps"
+                        } else {
+                            "Hide members from All Apps"
+                        },
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onFolderAction(FolderAction.TOGGLE_HIDE_MEMBERS)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Add widget") },
+                onClick = {
+                    menuExpanded = false
+                    onFolderAction(FolderAction.ADD_WIDGET)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Remove folder (apps stay in All Apps)") },
+                onClick = {
+                    menuExpanded = false
+                    onFolderAction(FolderAction.REMOVE)
+                },
+            )
+        }
+    }
+    if (renameDialogVisible) {
+        RenameFieldDialog(
+            title = "Rename folder",
+            initialValue = folder.name,
+            colors = colors,
+            onDismiss = { renameDialogVisible = false },
+            onConfirm = { name ->
+                renameDialogVisible = false
+                onRenameFolder(name)
+                onFolderAction(FolderAction.RENAME)
+            },
+        )
+    }
+}
+
+@Composable
+private fun FolderPreviewIcon(
+    folder: PopupFolder,
+    appsById: Map<String, AppEntry>,
+    appIcons: Map<String, ImageBitmap>,
+    colors: HomeColors,
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .background(colors.scrim, RoundedCornerShape(10.dp))
+            .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
+            .padding(4.dp),
+    ) {
+        val members = folder.appKeys.take(4)
+        if (members.isEmpty()) {
+            Monogram(label = folder.name, seed = folder.id, modifier = Modifier.fillMaxSize())
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                members.chunked(2).forEach { rowMembers ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        rowMembers.forEach { canonicalId ->
+                            val member = appsById[canonicalId]
+                            val memberIcon = appIcons[canonicalId]
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(4.dp)),
+                            ) {
+                                if (memberIcon != null) {
+                                    Image(
+                                        bitmap = memberIcon,
+                                        contentDescription = null,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Monogram(
+                                        label = member?.effectiveLabel
+                                            ?: canonicalId.substringBefore('/'),
+                                        seed = canonicalId,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                        }
+                        if (rowMembers.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                if (members.size <= 2) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Home widget surface
+// ---------------------------------------------------------------------------
+
+/** Height presets offered by the widget resize menu (clamped to 120-320dp). */
+private val WIDGET_SIZE_PRESETS = listOf(
+    WidgetSizePreset(heightDp = 120, label = "Small"),
+    WidgetSizePreset(heightDp = 200, label = "Medium"),
+    WidgetSizePreset(heightDp = 300, label = "Large"),
+)
+
+private data class WidgetSizePreset(val heightDp: Int, val label: String)
+
+@Composable
+private fun WidgetSlotCard(
+    view: View,
+    colors: HomeColors,
+    /** Desired card height from the slot; clamped to 120-320dp. */
+    minHeightDp: Int = 160,
+    /** Bound appWidgetId, forwarded to the provider via updateAppWidgetSize. */
+    appWidgetId: Int? = null,
+    /** "Remove widget" action; null hides the menu when nothing can remove it. */
+    onRemove: (() -> Unit)? = null,
+    /** Resize menu: emits the chosen preset height in dp. */
+    onResize: ((Int) -> Unit)? = null,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val hasMenu = onRemove != null || onResize != null
+    val density = LocalDensity.current
+    Box {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(minHeightDp.dp.coerceIn(120.dp, 320.dp))
+                .onSizeChanged { size ->
+                    // AppWidget sizes are specified in dp, not pixels.
+                    if (appWidgetId != null && view is AppWidgetHostView) {
+                        val widthDp = (size.width / density.density).roundToInt()
+                        val heightDp = (size.height / density.density).roundToInt()
+                        runCatching {
+                            @Suppress("DEPRECATION")
+                            view.updateAppWidgetSize(Bundle(), widthDp, heightDp, widthDp, heightDp)
+                        }
+                    }
+                }
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.cardBackground)
+                .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                .then(
+                    if (hasMenu) {
+                        Modifier.pointerInput(Unit) {
+                            // Long-press on the Initial pass so it still fires when the
+                            // embedded widget view consumes the touch events.
+                            val slop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial,
+                                )
+                                val released = withTimeoutOrNull(
+                                    viewConfiguration.longPressTimeoutMillis,
+                                ) {
+                                    var done = false
+                                    while (!done) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes
+                                            .firstOrNull { it.id == down.id }
+                                            ?: continue
+                                        done = !change.pressed ||
+                                            (change.position - down.position).getDistance() > slop
+                                    }
+                                }
+                                // Null = pointer held still until the long-press timeout.
+                                if (released == null) menuExpanded = true
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .semantics { contentDescription = "Home widget" },
+        ) {
+            AndroidView(
+                factory = {
+                    // Host views can be re-attached on recomposition; detach any stale parent.
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (hasMenu) {
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                onRemove?.let { remove ->
+                    DropdownMenuItem(
+                        text = { Text("Remove widget") },
+                        onClick = {
+                            menuExpanded = false
+                            remove()
+                        },
+                    )
+                }
+                onResize?.let { resize ->
+                    WIDGET_SIZE_PRESETS.forEach { preset ->
+                        val current = preset.heightDp == minHeightDp
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "Size: ${preset.label}" +
+                                        if (current) " (current)" else "",
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                resize(preset.heightDp)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Shown when Android no longer knows a stored widget (restore, uninstall, lost binding). */
+@Composable
+private fun MissingWidgetCard(colors: HomeColors, onRemove: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.cardBackground)
+            .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "This widget is no longer available. Remove it, then add it again from Settings.",
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textPrimary,
+        )
+        TextButton(onClick = onRemove) { Text("Remove", color = colors.accent) }
+    }
+}
+
+/**
+ * All placed widgets as a single home row: a [HorizontalPager] over the bound
+ * slots with page dots on top, replacing the former vertical stack.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WidgetPagerRow(
+    slots: List<WidgetSlot>,
+    widgetViews: Map<Int, View>,
+    colors: HomeColors,
+    onRemoveWidget: (Int) -> Unit,
+    onResizeWidget: (appWidgetId: Int, minHeightDp: Int) -> Unit,
+) {
+    val pagerState = rememberPagerState(pageCount = { slots.size })
+    // The pager needs a bounded height; use the tallest slot's clamped height
+    // so shorter cards simply leave space below.
+    val pagerHeightDp = slots.maxOf { it.minHeightDp.coerceIn(120, 320) } + 8
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            repeat(slots.size) { page ->
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 3.dp)
+                        .size(6.dp)
+                        .background(
+                            if (pagerState.currentPage == page) {
+                                colors.accent
+                            } else {
+                                colors.textFaint.copy(alpha = 0.35f)
+                            },
+                            CircleShape,
+                        ),
+                )
+            }
+        }
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(pagerHeightDp.dp),
+        ) { page ->
+            val slot = slots[page]
+            val hostView = widgetViews[slot.appWidgetId]
+            if (hostView == null) {
+                MissingWidgetCard(colors) { onRemoveWidget(slot.appWidgetId) }
+                return@HorizontalPager
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                WidgetSlotCard(
+                    view = hostView,
+                    colors = colors,
+                    minHeightDp = slot.minHeightDp,
+                    appWidgetId = slot.appWidgetId,
+                    onRemove = { onRemoveWidget(slot.appWidgetId) },
+                    onResize = { height -> onResizeWidget(slot.appWidgetId, height) },
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeSearchPill(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    providers: List<MercurySearchProvider>,
+    colors: HomeColors,
+    focusRequester: FocusRequester,
+    onOpenProvider: (MercurySearchProvider) -> Unit,
+    onSubmit: () -> Unit = {},
+    /** Long-press on the search glyph — host launches the assistant. */
+    onAssistant: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(colors.cardBackground)
+            .border(1.dp, colors.outline, CircleShape)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .semantics { contentDescription = "Search" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .combinedClickable(onClick = {}, onLongClick = onAssistant)
+                .semantics { contentDescription = "Assistant" },
+        ) {
+            SearchGlyph(color = colors.textSecondary, glyphSize = 16.dp)
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
+            cursorBrush = SolidColor(colors.accent),
+            decorationBox = { innerTextField ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search apps, math, units, or !bangs",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.textFaint,
+                            maxLines = 1,
+                        )
+                    }
+                    innerTextField()
+                }
+            },
+        )
+        providers.firstOrNull()?.let { provider ->
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.scrim)
+                    .border(1.dp, colors.outline, CircleShape)
+                    .clickable { onOpenProvider(provider) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .semantics { contentDescription = "Search with ${provider.label}" },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = provider.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accent,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UtilityResultCard(
+    result: UtilityResult,
+    colors: HomeColors,
+    onClick: () -> Unit = {},
+) {
     val label = when (result) {
         is UtilityResult.Calculation -> "${result.expression} = ${result.value}"
-        is UtilityResult.Conversion -> result.formatted
+        // Offline currency rates are hardcoded approximations — say so.
+        is UtilityResult.Conversion ->
+            if (result.isApproximateCurrency) "${result.formatted} (approx.)" else result.formatted
         is UtilityResult.BangRedirect -> "${result.bang.name}: ${result.resolvedUrl}"
     }
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1D2430)),
+        colors = CardDefaults.cardColors(containerColor = colors.cardBackground),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (result is UtilityResult.BangRedirect) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Text(
             text = label,
             modifier = Modifier.padding(12.dp),
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            color = Color(0xFF9AC5FF),
+            color = colors.accent,
         )
     }
 }
 
 @Composable
-private fun AppListRow(
-    app: AppEntry,
-    notifications: List<NotificationItem>,
+private fun ExtraSearchResultRow(
+    result: MercurySearchResult,
+    colors: HomeColors,
     onClick: () -> Unit,
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 4.dp, horizontal = 4.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "${result.title}, ${result.kind.name.lowercase()}"
+            },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = app.label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Normal,
-        )
-        notifications.firstOrNull()?.let { notif ->
+        Box(modifier = Modifier.size(40.dp)) {
+            if (result.icon != null) {
+                Image(
+                    bitmap = result.icon,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+            } else {
+                Monogram(label = result.title, seed = result.id, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${notif.title}: ${notif.text}",
+                text = result.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+            )
+            val sub = buildList {
+                if (result.subtitle.isNotBlank()) add(result.subtitle)
+                add(result.kind.name.lowercase().replaceFirstChar { it.uppercase() })
+            }.joinToString(" • ")
+            Text(
+                text = sub,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF9EA7B4),
+                color = colors.textSecondary,
                 maxLines = 1,
             )
         }
+        if (result.deepLink != null) {
+            Text(text = "↗", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+        }
+    }
+}
+
+/**
+ * Shown under search results while contacts/calendar permissions are missing:
+ * explains why those sources are empty and opens app settings on tap.
+ */
+@Composable
+private fun SearchPermissionHintRow(colors: HomeColors, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.cardBackground)
+            .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Contacts & calendar search is off",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "Grant permission to include them in results",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+        }
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.accent,
+        )
     }
 }
 
 @Composable
-private fun PopupFolderRow(
-    folder: PopupFolder,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onLaunchCanonicalId: (String) -> Unit,
+private fun SearchProviderRow(
+    providers: List<MercurySearchProvider>,
+    colors: HomeColors,
+    onOpenProvider: (MercurySearchProvider) -> Unit,
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF171B21), RoundedCornerShape(12.dp))
-            .clickable(onClick = onToggle)
-            .padding(12.dp),
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(text = folder.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(text = "${folder.appKeys.size}", style = MaterialTheme.typography.labelMedium, color = Color(0xFF9EA7B4))
-        }
-        if (expanded) {
-            Spacer(modifier = Modifier.height(6.dp))
-            folder.appKeys.forEach { canonicalId ->
+        providers.forEach { provider ->
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.cardBackground)
+                    .border(1.dp, colors.outline, CircleShape)
+                    .clickable { onOpenProvider(provider) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .semantics { contentDescription = "Search with ${provider.label}" },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = canonicalId.substringBefore('/'),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFD0D7E2),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onLaunchCanonicalId(canonicalId) }
-                        .padding(vertical = 4.dp),
+                    text = (provider.trigger?.let { "$it " } ?: "") + provider.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textPrimary,
                 )
             }
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Wave alphabet rail
+// ---------------------------------------------------------------------------
 
 @Composable
 fun WaveAlphabetScrollbar(
     buckets: List<Char>,
     handedness: Handedness,
-    onSelectBucket: (Char) -> Unit,
+    onSelectBucket: (Char, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** Buckets with content; missing ones are dimmed like Niagara. */
+    activeBuckets: Set<Char> = buckets.toSet(),
+    accentColor: Color = Color(0xFF9AC5FF),
+    textColor: Color = Color(0xFFAAB2BE),
+    /** Called with the bucket under the pointer while scrubbing, null on release. */
+    onActiveBucketChange: (Char?) -> Unit = {},
+    /** Passive highlight for the section under the list's first visible row. */
+    highlightedBucket: Char? = null,
 ) {
     var pointerY by remember { mutableStateOf<Float?>(null) }
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
     val waveConfig = remember { WaveConfig() }
+    val railScope = rememberCoroutineScope()
+    // After release the wave keeps the last pointer position but its energy
+    // spring-settles to zero instead of snapping off.
+    var settlePointerY by remember { mutableStateOf<Float?>(null) }
+    var settleEnergy by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    var lastDragY by remember { mutableFloatStateOf(0f) }
 
-    Column(
-        modifier = modifier
-            .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1).toFloat() }
-            .semantics {
-                contentDescription = "Alphabetical wave scrollbar"
-                customActions = buckets.map { bucket ->
-                    CustomAccessibilityAction("Jump to $bucket") {
-                        onSelectBucket(bucket)
-                        true
+    fun bucketAt(y: Float): Char? =
+        buckets.getOrNull(
+            WavePhysicsEngine.indexForY(y, trackHeightPx, buckets.size),
+        )
+
+    fun settleWave() {
+        settleJob?.cancel()
+        settlePointerY = lastDragY
+        settleJob = railScope.launch {
+            var state = SpringState(value = 1f, velocity = 0f)
+            var frames = 0
+            // Overdamped spring (damping 60 > critical ~41) decays without
+            // overshoot so the wave never pops back after settling.
+            while (
+                frames < 240 &&
+                (abs(state.value) > 0.02f || abs(state.velocity) > 1f)
+            ) {
+                state = WavePhysicsEngine.springSettle(
+                    state = state,
+                    target = 0f,
+                    damping = 60f,
+                    dtSec = 1f / 60f,
+                )
+                settleEnergy = state.value.coerceIn(0f, 1f)
+                delay(16)
+                frames++
+            }
+            settleEnergy = 0f
+            settlePointerY = null
+            settleJob = null
+        }
+    }
+
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1).toFloat() }
+                .semantics {
+                    contentDescription = "Alphabetical wave scrollbar"
+                    customActions = buckets.map { bucket ->
+                        val name = if (bucket == MERCURY_FAVORITES_BUCKET) "favorites" else bucket.toString()
+                        CustomAccessibilityAction("Jump to $name") {
+                            onSelectBucket(bucket, bucket in activeBuckets)
+                            true
+                        }
                     }
                 }
-            }
-            .pointerInput(buckets) {
-                detectVerticalDragGestures(
-                    onDragStart = { offset ->
-                        pointerY = offset.y
-                        val idx = WavePhysicsEngine.indexForY(offset.y, trackHeightPx, buckets.size)
-                        buckets.getOrNull(idx)?.let(onSelectBucket)
-                    },
-                    onVerticalDrag = { change, _ ->
-                        pointerY = change.position.y
-                        val idx = WavePhysicsEngine.indexForY(change.position.y, trackHeightPx, buckets.size)
-                        buckets.getOrNull(idx)?.let(onSelectBucket)
-                    },
-                    onDragEnd = { pointerY = null },
-                    onDragCancel = { pointerY = null },
-                )
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly,
-    ) {
-        val stepPx = trackHeightPx / buckets.size.coerceAtLeast(1)
-        buckets.forEachIndexed { idx, bucket ->
-            val itemCenterY = (idx + 0.5f) * stepPx
-            Text(
-                text = bucket.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (pointerY != null && WavePhysicsEngine.indexForY(pointerY!!, trackHeightPx, buckets.size) == idx) {
-                    Color(0xFF9AC5FF)
-                } else {
-                    Color(0xFFAAB2BE)
-                },
-                modifier = Modifier.graphicsLayer {
-                    val transform = WavePhysicsEngine.evaluateWave(
-                        itemCenterY = itemCenterY,
-                        pointerY = pointerY,
-                        handedness = handedness,
-                        config = waveConfig,
+                .pointerInput(buckets) {
+                    var lastBucket: Char? = null
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            settleJob?.cancel()
+                            settleJob = null
+                            settlePointerY = null
+                            settleEnergy = 0f
+                            pointerY = offset.y
+                            lastDragY = offset.y
+                            lastBucket = null
+                            bucketAt(offset.y)?.let { bucket ->
+                                lastBucket = bucket
+                                onSelectBucket(bucket, bucket in activeBuckets)
+                                onActiveBucketChange(bucket)
+                            }
+                        },
+                        onVerticalDrag = { change, _ ->
+                            pointerY = change.position.y
+                            lastDragY = change.position.y
+                            val bucket = bucketAt(change.position.y)
+                            if (bucket != null && bucket != lastBucket) {
+                                lastBucket = bucket
+                                onSelectBucket(bucket, bucket in activeBuckets)
+                                onActiveBucketChange(bucket)
+                            }
+                        },
+                        onDragEnd = {
+                            pointerY = null
+                            lastBucket = null
+                            onActiveBucketChange(null)
+                            settleWave()
+                        },
+                        onDragCancel = {
+                            pointerY = null
+                            lastBucket = null
+                            onActiveBucketChange(null)
+                            settleWave()
+                        },
                     )
-                    translationX = transform.translationXPx
-                    scaleX = transform.scale
-                    scaleY = transform.scale
+                }
+                // Plain taps jump straight to the bucket under the finger.
+                .pointerInput(buckets) {
+                    detectTapGestures { offset ->
+                        bucketAt(offset.y)?.let {
+                            onSelectBucket(it, it in activeBuckets)
+                        }
+                    }
                 },
-            )
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            val stepPx = trackHeightPx / buckets.size.coerceAtLeast(1)
+            val activeIdx = pointerY?.let {
+                WavePhysicsEngine.indexForY(it, trackHeightPx, buckets.size)
+            }
+            // While a settle is running the last drag position keeps bending
+            // the wave; its amplitude decays to zero via the spring above.
+            val wavePointerY = pointerY ?: settlePointerY
+            val waveAmplitude = if (pointerY != null) 1f else settleEnergy
+            buckets.forEachIndexed { idx, bucket ->
+                val itemCenterY = (idx + 0.5f) * stepPx
+                Text(
+                    text = bucket.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        activeIdx == idx -> accentColor
+                        bucket == highlightedBucket -> accentColor
+                        bucket in activeBuckets -> textColor
+                        else -> textColor.copy(alpha = 0.32f)
+                    },
+                    modifier = Modifier.graphicsLayer {
+                        val transform = WavePhysicsEngine.evaluateWave(
+                            itemCenterY = itemCenterY,
+                            pointerY = wavePointerY,
+                            handedness = handedness,
+                            config = waveConfig,
+                            amplitude = waveAmplitude,
+                        )
+                        translationX = transform.translationXPx
+                        scaleX = transform.scale
+                        scaleY = transform.scale
+                    },
+                )
+            }
         }
     }
 }
