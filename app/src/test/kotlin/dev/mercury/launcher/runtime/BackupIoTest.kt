@@ -1,5 +1,6 @@
 package dev.mercury.launcher.runtime
 
+import dev.mercury.launcher.core.backup.MercuryBackupV1
 import dev.mercury.launcher.runtime.BackupIo.decodeBackup
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldContainExactly
@@ -73,7 +74,7 @@ class BackupIoTest {
             hidden=com.baz/.Main#PERSONAL
             rename=com.qux/.Main#PERSONAL->Custom Name
         """.trimIndent()
-        val backup = decodeBackup(nlb.toByteArray(), "layout.nlb", now)
+        val backup = decodeBackup(nlb.toByteArray(), "layout.nlb", now) as MercuryBackupV1
         backup.favorites shouldContainExactly
             listOf("com.foo/.Main#PERSONAL", "com.bar/.Main#WORK")
         backup.hiddenApps shouldContainExactly listOf("com.baz/.Main#PERSONAL")
@@ -84,15 +85,16 @@ class BackupIoTest {
     fun acceptsNlbPayloadWithoutExtensionHint() {
         // Line-based format is still recognized by content markers.
         val nlb = "favorite=com.foo/.Main#PERSONAL\n"
-        val backup = decodeBackup(nlb.toByteArray(), "export.bin", now)
+        val backup = decodeBackup(nlb.toByteArray(), "export.bin", now) as MercuryBackupV1
         backup.favorites shouldContainExactly listOf("com.foo/.Main#PERSONAL")
     }
 
     @Test
     fun acceptsNovaJsonWithDockApps() {
         val nova = """{"dockApps": ["com.a/.Main", "com.b/.Main"], "folders": []}"""
-        val backup = decodeBackup(nova.toByteArray(), "nova.json", now)
-        backup.favorites shouldContainExactly listOf("com.a/.Main", "com.b/.Main")
+        val backup = decodeBackup(nova.toByteArray(), "nova.json", now) as MercuryBackupV1
+        // Lane-3 canonicalization: profile-less component names gain #PERSONAL.
+        backup.favorites shouldContainExactly listOf("com.a/.Main#PERSONAL", "com.b/.Main#PERSONAL")
     }
 
     @Test

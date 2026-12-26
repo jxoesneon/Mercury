@@ -27,6 +27,9 @@ class UtilityAndBangParserTest {
         r2.value shouldBe (-2.5 plusOrMinus 1e-9)
 
         UtilityAndBangParser.evaluate("10 / 0").shouldBeNull()
+        val tinyDivisor = UtilityAndBangParser.evaluate("1 / 0.000000000000001")
+            .shouldBeInstanceOf<UtilityResult.Calculation>()
+        tinyDivisor.value shouldBe (1e15 plusOrMinus 1e6)
         UtilityAndBangParser.evaluate("10 + ").shouldBeNull()
         UtilityAndBangParser.evaluate("(10 + 2").shouldBeNull()
         UtilityAndBangParser.evaluate("10 + 2)").shouldBeNull()
@@ -76,9 +79,24 @@ class UtilityAndBangParserTest {
         res.bang.name shouldBe "GitHub"
         res.resolvedUrl shouldBe "https://github.com/search?q=mercury+launcher"
 
+        val tabSeparated = UtilityAndBangParser.evaluate("!gh\tmercury launcher", bangs = bangs)
+            .shouldBeInstanceOf<UtilityResult.BangRedirect>()
+        tabSeparated.query shouldBe "mercury launcher"
+        tabSeparated.resolvedUrl shouldBe "https://github.com/search?q=mercury+launcher"
+        tabSeparated.hasQuery shouldBe true
+
+        val bare = UtilityAndBangParser.evaluate("!gh", bangs = bangs)
+            .shouldBeInstanceOf<UtilityResult.BangRedirect>()
+        bare.bang.name shouldBe "GitHub"
+        bare.query shouldBe ""
+        bare.hasQuery shouldBe false
+        bare.resolvedUrl shouldBe "https://github.com/search?q="
+
+        val bareWithTrailingWhitespace = UtilityAndBangParser.evaluate("!gh   ", bangs = bangs)
+            .shouldBeInstanceOf<UtilityResult.BangRedirect>()
+        bareWithTrailingWhitespace.query shouldBe ""
+
         UtilityAndBangParser.evaluate("!unknown query", bangs = bangs).shouldBeNull()
-        UtilityAndBangParser.evaluate("!gh", bangs = bangs).shouldBeNull()
-        UtilityAndBangParser.evaluate("!gh   ", bangs = bangs).shouldBeNull()
         UtilityAndBangParser.evaluate("! query", bangs = bangs).shouldBeNull()
 
         shouldThrow<IllegalArgumentException> { SearchBang("gh", "GitHub", "https://x/?q={q}") }

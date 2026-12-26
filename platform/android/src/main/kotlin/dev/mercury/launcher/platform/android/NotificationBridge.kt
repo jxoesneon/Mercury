@@ -89,6 +89,9 @@ object RemoteInputDispatcher {
                 results.putCharSequence(input.resultKey, replyText)
             }
             RemoteInput.addResultsToIntent(remoteInputs, intent, results)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
+            }
             action.actionIntent.send(context, 0, intent)
             true
         }.getOrDefault(false)

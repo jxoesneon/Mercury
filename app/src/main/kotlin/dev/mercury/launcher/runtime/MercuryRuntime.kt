@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.mercury.launcher.MercuryNotificationListenerService
 import dev.mercury.launcher.R
-import dev.mercury.launcher.core.backup.MercuryBackupV1
+import dev.mercury.launcher.core.backup.MercuryBackup
 import dev.mercury.launcher.domain.model.AppEntry
 import dev.mercury.launcher.domain.model.ProfileType
 import dev.mercury.launcher.domain.port.NotificationPort
@@ -140,11 +140,15 @@ class MercuryRuntime(appContext: Context) {
     val notificationPort: NotificationPort get() = platformNotificationBridge
 
     /**
-     * Dismiss a posted notification by id (the SBN key). Removes it from the bridge
-     * stream and cancels it at the bound notification listener.
+     * Dismiss a posted notification by id (the SBN key). Routes through BOTH
+     * bridges: cancels the live SBN at the bound notification listener (and the
+     * platform stream) AND drops the runtime triage-engine copy — otherwise a
+     * dismissal while the listener is unbound leaves a ghost badge/preview in
+     * the triage snapshot that nothing ever removes.
      */
     suspend fun dismissNotification(notificationId: String) {
         platformNotificationBridge.dismiss(notificationId)
+        notificationBridge.onRemoved(notificationId)
     }
 
     /**
@@ -168,7 +172,10 @@ class MercuryRuntime(appContext: Context) {
         wallpaperManager.startColorSync()
         scope.launch {
             catalogAdapter.catalogRevision.collect { revision ->
-                if (revision > 0) refreshCatalog()
+                // Debounced: package bursts (install + replace + available)
+                // coalesce into one off-main refresh instead of serial
+                // synchronous binder round-trips.
+                if (revision > 0) requestCatalogRefresh()
             }
         }
         // Re-resolve icons whenever icon-pack settings change (initial value skipped:
@@ -199,12 +206,31 @@ class MercuryRuntime(appContext: Context) {
         pluginController.refresh()
     }
 
+    /**
+     * Last triage-rules value propagated to the engine. [updateRules] re-arms
+     * the digest clock on every call, so pushing an unchanged value on every
+     * resume would churn the digest schedule for no reason; only actual rule
+     * changes propagate (distinctUntilChanged semantics).
+     */
+    @Volatile
+    private var lastPropagatedRules: dev.mercury.launcher.core.notifications.NotificationTriageRules =
+        store.triageRules.value
+
     fun refreshSystemState() {
-        refreshCatalog()
+        requestCatalogRefresh()
         profileController.refresh()
-        notificationBridge.updateRules(store.triageRules.value)
+        propagateRulesIfChanged()
         refreshGlanceAccessories()
         pluginController.refresh()
+    }
+
+    /** Pushes triage rules into the engine only when the value actually changed. */
+    private fun propagateRulesIfChanged() {
+        val rules = store.triageRules.value
+        if (rules != lastPropagatedRules) {
+            lastPropagatedRules = rules
+            notificationBridge.updateRules(rules)
+        }
     }
 
     fun refreshCatalog() {
@@ -214,6 +240,42 @@ class MercuryRuntime(appContext: Context) {
 
     fun refreshCatalogAsync() {
         scope.launch { refreshCatalog() }
+    }
+
+    /**
+     * Debounced, off-main catalog refresh pipeline. Cold start + package events
+     * + profile events can fire within milliseconds of each other; each burst
+     * coalesces into ONE refresh that starts [CATALOG_REFRESH_DEBOUNCE_MS]
+     * after the last request, and the binder-heavy `LauncherApps` enumeration
+     * runs on [Dispatchers.IO] instead of the caller's (often main) thread.
+     *
+     * INTEGRATION CONTRACT for MainActivity: call `requestCatalogRefresh()`
+     * from `onCreate`/`onResume` instead of `refreshCatalog()` directly — the
+     * direct call performs synchronous binder IPC on the calling thread.
+     */
+    fun requestCatalogRefresh() {
+        catalogRefreshJob?.cancel()
+        catalogRefreshJob = scope.launch {
+            kotlinx.coroutines.delay(CATALOG_REFRESH_DEBOUNCE_MS)
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                refreshCatalog()
+            }
+        }
+    }
+
+    @Volatile
+    private var catalogRefreshJob: Job? = null
+
+    /**
+     * Package-change invalidation hook for the icon cache. The platform icon
+     * loader is gaining an `evictPackage(packageName)` cache-invalidation API
+     * (platform lane); until it lands the reflective call is a no-op, and once
+     * present package install/update/remove events drop stale icon entries.
+     */
+    fun evictIconCacheForPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        runCatching { iconLoader.evictPackage(packageName) }
+        requestCatalogRefresh()
     }
 
     private var iconsJob: Job? = null
@@ -378,9 +440,9 @@ class MercuryRuntime(appContext: Context) {
         bitmap.asImageBitmap()
     }.getOrNull()
 
-    fun applyBackup(backup: MercuryBackupV1) {
+    fun applyBackup(backup: MercuryBackup) {
         store.applyBackup(backup)
-        notificationBridge.updateRules(store.triageRules.value)
+        propagateRulesIfChanged()
         profileController.refresh()
         refreshCatalogAsync()
     }
@@ -414,6 +476,9 @@ class MercuryRuntime(appContext: Context) {
     private companion object {
         const val GLANCE_CALENDAR_WINDOW_MS = 86_400_000L
         const val DIGEST_ALARM_REQUEST_CODE = 0xD1657 // "DIG"
+
+        /** Burst-coalescing window for [requestCatalogRefresh]. */
+        const val CATALOG_REFRESH_DEBOUNCE_MS = 300L
 
         /** Long-edge cap for cached app icons. */
         const val ICON_BITMAP_MAX_PX = 192

@@ -162,11 +162,17 @@ class WidgetPickActivity : ComponentActivity() {
         if (allowed) {
             configureOrFinish()
         } else {
-            bindLauncher.launch(
-                Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, target),
-            )
+            // ACTION_APPWIDGET_BIND has no handler on some ROMs (no system
+            // bind activity); an unguarded launch crashes with
+            // ActivityNotFoundException, so fail the pick cleanly instead.
+            val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, target)
+            val launched = runCatching { bindLauncher.launch(bindIntent) }.isSuccess
+            if (!launched) {
+                Toast.makeText(this, R.string.widget_pick_failed, Toast.LENGTH_LONG).show()
+                abort()
+            }
         }
     }
 

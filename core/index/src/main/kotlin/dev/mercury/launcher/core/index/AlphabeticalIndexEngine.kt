@@ -12,7 +12,10 @@ object TextNormalizer {
 
     private val transliterationMap: Map<Char, String> = mapOf(
         'Æ' to "AE", 'æ' to "ae",
+        'Œ' to "O", 'œ' to "o",
         'Ø' to "O", 'ø' to "o",
+        'Þ' to "T", 'þ' to "t",
+        'Ð' to "D", 'ð' to "d",
         'ß' to "ss",
         'Ł' to "L", 'ł' to "l",
         'Đ' to "D", 'đ' to "d",
@@ -106,7 +109,7 @@ object HomeProjectionEngine {
         val byCanonical = apps.associateBy { it.key.toCanonicalId() }
         val hiddenCount = apps.count { it.isHidden }
 
-        val favorites = favoriteKeys.mapNotNull { id ->
+        val favorites = favoriteKeys.distinct().mapNotNull { id ->
             byCanonical[id]?.takeUnless { it.isHidden }
         }
 

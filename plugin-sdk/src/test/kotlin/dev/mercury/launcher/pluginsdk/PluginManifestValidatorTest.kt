@@ -46,6 +46,27 @@ class PluginManifestValidatorTest {
     }
 
     @Test
+    fun `enforces minMercuryVersion against host semantic version`() {
+        PluginManifestValidator.validate(
+            validManifest().copy(minMercuryVersion = "1.0.0"),
+            hostVersion = "1.0.0",
+        ) shouldBe ManifestValidationResult.Valid
+        PluginManifestValidator.validate(
+            validManifest().copy(minMercuryVersion = "1.0.1"),
+            hostVersion = "1.0.0",
+        ).shouldBeInstanceOf<ManifestValidationResult.Invalid>()
+        PluginManifestValidator.validate(
+            validManifest().copy(minMercuryVersion = "0.9.9"),
+            hostVersion = "1.0.0",
+        ) shouldBe ManifestValidationResult.Valid
+        // Numeric semver ordering, not lexicographic ordering.
+        PluginManifestValidator.validate(
+            validManifest().copy(minMercuryVersion = "1.10.0"),
+            hostVersion = "1.2.0",
+        ).shouldBeInstanceOf<ManifestValidationResult.Invalid>()
+    }
+
+    @Test
     fun `registers validated plugins and filters by declared capability`() {
         val weatherPlugin = object : WeatherProvider {
             override val manifest = validManifest(setOf(PluginCapability.WEATHER_PROVIDER))

@@ -9,13 +9,21 @@ import android.content.res.XmlResourceParser
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Process
+import android.os.UserHandle
+import android.util.DisplayMetrics
 import android.util.LruCache
+import android.util.Xml
 import dev.mercury.launcher.domain.model.AppKey
+import dev.mercury.launcher.domain.model.ProfileType
 import org.xmlpull.v1.XmlPullParser
+import java.io.StringReader
+import kotlin.math.roundToInt
 
 /**
  * Platform-friendly icon result: either a real [Drawable] the UI lane can draw,
@@ -76,13 +84,30 @@ data class IconPackIndex(
     val iconMaskName: String? = null,
     val iconUponName: String? = null,
     val scaleFactor: Float = 1.0f,
+    /** Every declared iconback img variant in img-number order (when parsed). */
+    val iconBackNames: List<String> = emptyList(),
+    /** Every declared iconmask img variant in img-number order (when parsed). */
+    val iconMaskNames: List<String> = emptyList(),
+    /** Every declared iconupon img variant in img-number order (when parsed). */
+    val iconUponNames: List<String> = emptyList(),
 ) {
     fun drawableFor(appKey: AppKey): String? =
         componentToDrawable["${appKey.packageName}/${appKey.activityName}"]
 
+    fun iconBackVariants(): List<String> =
+        (listOfNotNull(iconBackName) + iconBackNames).distinct()
+
+    fun iconMaskVariants(): List<String> =
+        (listOfNotNull(iconMaskName) + iconMaskNames).distinct()
+
+    fun iconUponVariants(): List<String> =
+        (listOfNotNull(iconUponName) + iconUponNames).distinct()
+
     /** True when the pack declares any masking layer for unmapped apps. */
     val hasMaskLayers: Boolean
-        get() = iconBackName != null || iconMaskName != null || iconUponName != null
+        get() = iconBackVariants().isNotEmpty() ||
+            iconMaskVariants().isNotEmpty() ||
+            iconUponVariants().isNotEmpty()
 }
 
 /**
@@ -119,6 +144,27 @@ class PlatformIconLoader(
 
     /** Decoded pack layer bitmaps, keyed by "packPackage:drawableName". */
     private val layerCache = LruCache<String, Bitmap>(LAYER_CACHE_ENTRIES)
+
+    private val profileScanner by lazy { ProfileScanner(context) }
+
+    /** Platform badging hook; internal so tests can observe profile-aware invocation. */
+    internal var badgedIconApplier: (Drawable, UserHandle) -> Drawable = { drawable, handle ->
+        runCatching { context.packageManager.getUserBadgedIcon(drawable, handle) }
+            .getOrNull() ?: drawable
+    }
+
+    /**
+     * Invalidates cached icon-pack layer bitmaps owned by [packageName]. The
+     * app lane calls this when a package changes so stale pack assets cannot
+     * survive an icon-pack update.
+     */
+    fun evictPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        val prefix = "$packageName:"
+        layerCache.snapshot().keys
+            .filter { it.startsWith(prefix) }
+            .forEach { layerCache.remove(it) }
+    }
 
     /** Profile-badged default icon for a launcher activity. */
     fun defaultIcon(info: LauncherActivityInfo, density: Int = 0): Drawable? =
@@ -168,27 +214,75 @@ class PlatformIconLoader(
     /** Pure parser for `appfilter.xml` content (testable without Resources). */
     fun parseAppFilter(packPackage: String, xml: String): IconPackIndex {
         val mappings = LinkedHashMap<String, String>()
-        val itemRegex = Regex(
-            """<item\s+[^>]*component="ComponentInfo\{([^}]+)\}"[^>]*drawable="([^"]+)"[^>]*/?>""",
-        )
-        for (match in itemRegex.findAll(xml)) {
-            val component = match.groupValues[1].trim()
-            val drawable = match.groupValues[2].trim()
-            if (component.isNotEmpty() && drawable.isNotEmpty()) {
-                mappings[component] = drawable
-            }
-        }
-        fun attr(tag: String, attrName: String): String? =
-            Regex("""<$tag\s+[^>]*$attrName="([^"]+)"[^>]*/?>""")
-                .find(xml)?.groupValues?.get(1)
+        val backs = LinkedHashSet<String>()
+        val masks = LinkedHashSet<String>()
+        val upons = LinkedHashSet<String>()
+        var scaleFactor = 1.0f
 
+        fun imgVariants(parser: XmlPullParser): List<String> =
+            (0 until parser.attributeCount)
+                .mapNotNull { index ->
+                    val name = parser.getAttributeName(index)
+                    val suffix = name.removePrefix("img").toIntOrNull()
+                    if (name.startsWith("img") && suffix != null) {
+                        suffix to parser.getAttributeValue(index).trim()
+                    } else {
+                        null
+                    }
+                }
+                .sortedBy { it.first }
+                .map { it.second }
+                .filter { it.isNotEmpty() }
+
+        runCatching {
+            val parser = Xml.newPullParser()
+            parser.setInput(StringReader(xml))
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG) {
+                    when (parser.name?.lowercase()) {
+                        "item" -> {
+                            val rawComponent = parser.getAttributeValue(null, "component")
+                                ?.trim().orEmpty()
+                            val component = rawComponent
+                                .removePrefix("ComponentInfo{")
+                                .removeSuffix("}")
+                                .trim()
+                            val drawable = parser.getAttributeValue(null, "drawable")?.trim().orEmpty()
+                            if (component.isNotEmpty() && drawable.isNotEmpty()) {
+                                mappings[component] = drawable
+                            }
+                        }
+                        "iconback" -> backs += imgVariants(parser)
+                        "iconmask" -> masks += imgVariants(parser)
+                        "iconupon" -> upons += imgVariants(parser)
+                        "scale" -> {
+                            scaleFactor = parser.getAttributeValue(null, "factor")
+                                ?.toFloatOrNull()?.takeIf { it > 0f } ?: 1.0f
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        }.onFailure {
+            // A hostile/corrupt XML document must not escape the parser. Return
+            // an empty index rather than partially trusted component mappings.
+            return IconPackIndex(packPackage, emptyMap())
+        }
+
+        val backList = backs.toList()
+        val maskList = masks.toList()
+        val uponList = upons.toList()
         return IconPackIndex(
             packPackage = packPackage,
             componentToDrawable = mappings,
-            iconBackName = attr("iconback", "img1"),
-            iconMaskName = attr("iconmask", "img1"),
-            iconUponName = attr("iconupon", "img1"),
-            scaleFactor = attr("scale", "factor")?.toFloatOrNull() ?: 1.0f,
+            iconBackName = backList.firstOrNull(),
+            iconMaskName = maskList.firstOrNull(),
+            iconUponName = uponList.firstOrNull(),
+            scaleFactor = scaleFactor,
+            iconBackNames = backList,
+            iconMaskNames = maskList,
+            iconUponNames = uponList,
         )
     }
 
@@ -236,9 +330,9 @@ class PlatformIconLoader(
         if (names.isEmpty()) {
             loadIconPackIndex(packPackage)?.let { index ->
                 names += index.componentToDrawable.values
-                names += listOfNotNull(
-                    index.iconBackName, index.iconMaskName, index.iconUponName,
-                )
+                names += index.iconBackVariants()
+                names += index.iconMaskVariants()
+                names += index.iconUponVariants()
             }
         }
         return names.asSequence()
@@ -298,6 +392,7 @@ class PlatformIconLoader(
         activePack: IconPackIndex? = null,
         overrides: Map<String, String> = emptyMap(),
         preferMonochrome: Boolean = false,
+        targetDensityDpi: Int = 0,
     ): AppIconResult {
         val canonical = appKey.toCanonicalId()
         val componentKey = "${appKey.packageName}/${appKey.activityName}"
@@ -306,7 +401,7 @@ class PlatformIconLoader(
             val (pack, name) = parseOverride(overrideSpec, activePack)
             if (pack != null && name != null) {
                 packDrawable(pack, name)?.let {
-                    return AppIconResult.PackIcon(it, pack.packPackage, name)
+                    return AppIconResult.PackIcon(badgedForProfile(it, appKey), pack.packPackage, name)
                 }
                 return AppIconResult.PackIconUnavailable(pack.packPackage, name)
             }
@@ -316,7 +411,11 @@ class PlatformIconLoader(
             val drawableName = activePack.drawableFor(appKey)
             if (drawableName != null) {
                 packDrawable(activePack, drawableName)?.let {
-                    return AppIconResult.PackIcon(it, activePack.packPackage, drawableName)
+                    return AppIconResult.PackIcon(
+                        badgedForProfile(it, appKey),
+                        activePack.packPackage,
+                        drawableName,
+                    )
                 }
                 return AppIconResult.PackIconUnavailable(activePack.packPackage, drawableName)
             }
@@ -324,7 +423,7 @@ class PlatformIconLoader(
             // Niagara parity: an unmapped app gets its default icon masked onto
             // the pack's back/mask/upon layers so the grid stays consistent.
             if (defaultDrawable != null && activePack.hasMaskLayers) {
-                composeMaskedPackIcon(defaultDrawable, activePack)?.let {
+                composeMaskedPackIcon(defaultDrawable, activePack, appKey, targetDensityDpi)?.let {
                     return AppIconResult.MaskedPackIcon(it, activePack.packPackage)
                 }
             }
@@ -340,7 +439,7 @@ class PlatformIconLoader(
                 themedMonochromeIcon(layers.monochrome)?.let { themed ->
                     return AppIconResult.DefaultIcon(
                         drawable = themed,
-                        isAdaptive = true,
+                        isAdaptive = false,
                         monochrome = layers.monochrome,
                     )
                 }
@@ -376,6 +475,7 @@ class PlatformIconLoader(
         activePack = activePack,
         overrides = overrides,
         preferMonochrome = preferMonochrome,
+        targetDensityDpi = density,
     )
 
     /**
@@ -386,23 +486,59 @@ class PlatformIconLoader(
     private fun composeMaskedPackIcon(
         defaultDrawable: Drawable,
         pack: IconPackIndex,
-    ): Drawable? {
-        val back = pack.iconBackName?.let { packLayerBitmap(pack, it) }
-        val mask = pack.iconMaskName?.let { packLayerBitmap(pack, it) }
-        val upon = pack.iconUponName?.let { packLayerBitmap(pack, it) }
+        appKey: AppKey,
+        targetDensityDpi: Int,
+    ): Drawable? = runCatching {
+        val back = packLayerBitmapForVariants(pack, pack.iconBackVariants(), appKey)
+        val mask = packLayerBitmapForVariants(pack, pack.iconMaskVariants(), appKey)
+        val upon = packLayerBitmapForVariants(pack, pack.iconUponVariants(), appKey)
         if (back == null && mask == null && upon == null) return null
 
-        val outputSize = composer.outputSize(back, mask, upon)
+        // Pack layer bitmaps are authored at arbitrary densities. Compose onto
+        // the same 48dp tile the launcher uses for default icons at the target
+        // display density instead of letting an mdpi layer dictate a tiny output.
+        val outputSize = normalizedIconTileSize(targetDensityDpi)
         val appBitmap = rasterize(defaultDrawable, outputSize)
-        val composed = composer.compose(
-            appIcon = appBitmap,
-            back = back,
-            mask = mask,
-            upon = upon,
-            scaleFactor = pack.scaleFactor,
-            outputSize = outputSize,
-        )
-        return BitmapDrawable(context.resources, composed)
+        val composed = runCatching {
+            composer.compose(
+                appIcon = appBitmap,
+                back = back,
+                mask = mask,
+                upon = upon,
+                scaleFactor = pack.scaleFactor,
+                outputSize = outputSize,
+            )
+        }.getOrNull() ?: return null
+        badgedForProfile(BitmapDrawable(context.resources, composed), appKey)
+    }.getOrNull()
+
+    /**
+     * Deterministically decodes one of a layer's img1..imgN variants per app.
+     * If the hash-selected variant cannot be decoded, the remaining variants
+     * are tried in rotation order so one broken asset does not lose the layer.
+     */
+    private fun packLayerBitmapForVariants(
+        index: IconPackIndex,
+        variants: List<String>,
+        appKey: AppKey,
+    ): Bitmap? {
+        if (variants.isEmpty()) return null
+        val start = Math.floorMod(appKey.toCanonicalId().hashCode(), variants.size)
+        for (offset in variants.indices) {
+            packLayerBitmap(index, variants[(start + offset) % variants.size])
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /** Pixel edge of a standard 48dp launcher-icon tile at [targetDensityDpi]. */
+    private fun normalizedIconTileSize(targetDensityDpi: Int): Int {
+        val density = targetDensityDpi.takeIf { it > 0 }
+            ?: context.resources.displayMetrics.densityDpi.takeIf { it > 0 }
+            ?: DisplayMetrics.DENSITY_DEFAULT
+        return (ICON_TILE_DP * density / DisplayMetrics.DENSITY_DEFAULT.toFloat())
+            .roundToInt()
+            .coerceIn(1, MAX_RASTER_EDGE_PX)
     }
 
     /**
@@ -413,12 +549,40 @@ class PlatformIconLoader(
     private fun packLayerBitmap(index: IconPackIndex, drawableName: String): Bitmap? {
         val key = "${index.packPackage}:$drawableName"
         layerCache.get(key)?.let { return it }
-        val bitmap = layerBitmapProvider?.invoke(index, drawableName)
-            ?: packDrawable(index, drawableName)?.let { rasterize(it) }
+        val bitmap = runCatching {
+            val decoded = layerBitmapProvider?.invoke(index, drawableName)
+                ?: packDrawable(index, drawableName)?.let { rasterize(it) }
+            decoded?.let(::capBitmapEdge)
+        }.getOrNull()
         if (bitmap != null) {
-            layerCache.put(key, bitmap)
+            runCatching { layerCache.put(key, bitmap) }
         }
         return bitmap
+    }
+
+    /** Scales an already-decoded bitmap whose long edge exceeds the allocation cap. */
+    private fun capBitmapEdge(bitmap: Bitmap): Bitmap {
+        val longEdge = maxOf(bitmap.width, bitmap.height)
+        if (longEdge <= MAX_RASTER_EDGE_PX || longEdge <= 0) return bitmap
+        val scale = MAX_RASTER_EDGE_PX.toFloat() / longEdge
+        val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, width, height, true)
+    }
+
+    /** Applies the same owning-profile badge to pack-supplied drawables. */
+    private fun badgedForProfile(drawable: Drawable, appKey: AppKey): Drawable {
+        val handle = handleForProfileType(appKey.profileType) ?: return drawable
+        return runCatching { badgedIconApplier(drawable, handle) }.getOrNull() ?: drawable
+    }
+
+    private fun handleForProfileType(type: ProfileType): UserHandle? {
+        if (type == ProfileType.PERSONAL) return Process.myUserHandle()
+        return runCatching {
+            profileScanner.profiles()
+                .firstOrNull { it.typeKnown && it.type == type }
+                ?.handle
+        }.getOrNull()
     }
 
     /**
@@ -472,15 +636,34 @@ class PlatformIconLoader(
         return 0.2126f * channel(16) + 0.7152f * channel(8) + 0.0722f * channel(0)
     }
 
-    /** Rasterizes any [Drawable] into a square ARGB bitmap of [size] px. */
+    /**
+     * Rasterizes any [Drawable] into a square ARGB bitmap of at most
+     * [MAX_RASTER_EDGE_PX] px per edge, scaling non-square sources
+     * proportionally into the square tile.
+     */
     private fun rasterize(drawable: Drawable, size: Int? = null): Bitmap {
-        val edge = size
-            ?: drawable.intrinsicWidth.takeIf { it > 0 }
-            ?: drawable.intrinsicHeight.takeIf { it > 0 }
+        val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: 0
+        val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: 0
+        val requested = size
+            ?: maxOf(intrinsicW, intrinsicH).takeIf { it > 0 }
             ?: IconPackComposer.DEFAULT_OUTPUT_SIZE
+        val edge = requested.coerceIn(1, MAX_RASTER_EDGE_PX)
         val bitmap = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, edge, edge)
+        val bounds = if (intrinsicW > 0 && intrinsicH > 0) {
+            val scale = minOf(
+                edge.toFloat() / intrinsicW,
+                edge.toFloat() / intrinsicH,
+            )
+            val width = (intrinsicW * scale).roundToInt().coerceIn(1, edge)
+            val height = (intrinsicH * scale).roundToInt().coerceIn(1, edge)
+            val left = (edge - width) / 2
+            val top = (edge - height) / 2
+            Rect(left, top, left + width, top + height)
+        } else {
+            Rect(0, 0, edge, edge)
+        }
+        drawable.setBounds(bounds)
         runCatching { drawable.draw(canvas) }
         return bitmap
     }
@@ -589,33 +772,50 @@ class PlatformIconLoader(
     }
 
     private fun parseXmlItems(parser: XmlResourceParser): String {
-        // Re-serialize into the pseudo-XML text parseAppFilter understands so the
-        // single regex-based parser serves both res/xml and assets sources.
-        val sb = StringBuilder()
+        // Re-serialize compiled XML into a small document the attribute-order-
+        // independent parseAppFilter parser can consume. Attributes are copied
+        // verbatim rather than reordered.
+        val sb = StringBuilder("<resources>")
         var event = runCatching { parser.eventType }.getOrDefault(XmlPullParser.END_DOCUMENT)
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG) {
-                val tag = parser.name
-                sb.append('<').append(tag).append(' ')
-                val attrs = (0 until parser.attributeCount)
-                    .associate { parser.getAttributeName(it) to parser.getAttributeValue(it) }
-                // Emit attributes in the order parseAppFilter's regex expects:
-                // component before drawable, so reordering in the source XML is safe.
-                val ordered = listOf("component", "drawable") +
-                    attrs.keys.filter { it != "component" && it != "drawable" }
-                for (name in ordered) {
-                    sb.append(name).append("=\"").append(attrs[name]).append("\" ")
+                sb.append('<').append(parser.name)
+                for (index in 0 until parser.attributeCount) {
+                    sb.append(' ')
+                        .append(parser.getAttributeName(index))
+                        .append("=\"")
+                        .append(xmlEscape(parser.getAttributeValue(index)))
+                        .append('"')
                 }
                 sb.append("/>")
             }
             event = runCatching { parser.next() }.getOrDefault(XmlPullParser.END_DOCUMENT)
         }
-        return sb.toString()
+        return sb.append("</resources>").toString()
+    }
+
+    private fun xmlEscape(value: String): String = buildString(value.length) {
+        value.forEach { ch ->
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                else -> append(ch)
+            }
+        }
     }
 
     private companion object {
         /** ~4 layers per pack x a handful of active/override packs. */
         const val LAYER_CACHE_ENTRIES = 32
+
+        /** Hard allocation cap for decoded/rasterized icon bitmap edges. */
+        const val MAX_RASTER_EDGE_PX = 512
+
+        /** Standard launcher-icon tile edge in density-independent pixels. */
+        const val ICON_TILE_DP = 48f
 
         /** Default cap for [listPackDrawableNames]/[listPackDrawables]. */
         const val MAX_DRAWABLE_LIST_NAMES = 500

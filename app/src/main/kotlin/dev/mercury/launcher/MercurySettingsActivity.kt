@@ -87,9 +87,14 @@ class MercurySettingsActivity : ComponentActivity() {
     ) { uri ->
         if (uri != null) {
             // Delegate the actual decode/apply to BackupTransferActivity's VIEW contract.
+            // FLAG_GRANT_READ_URI_PERMISSION rides along so the read grant survives
+            // the hand-off explicitly (the OpenDocument grant is app-wide already,
+            // but the flag keeps the forward correct if the flow ever crosses
+            // a process/task boundary).
             runCatching {
                 startActivity(
-                    Intent(Intent.ACTION_VIEW, uri, this, BackupTransferActivity::class.java),
+                    Intent(Intent.ACTION_VIEW, uri, this, BackupTransferActivity::class.java)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
                 )
             }
         }
@@ -1447,11 +1452,10 @@ class MercurySettingsActivity : ComponentActivity() {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             )
         }.getOrNull() ?: return false
-        val shortName = ComponentName(this, MercuryLockScreenAccessibilityService::class.java)
-            .flattenToShortString()
-        val longName = ComponentName(this, MercuryLockScreenAccessibilityService::class.java)
-            .flattenToString()
-        return enabled.contains(shortName) || enabled.contains(longName) || enabled.contains(packageName)
+        return SystemPermissionGate.flattenedListContainsComponent(
+            enabled,
+            ComponentName(this, MercuryLockScreenAccessibilityService::class.java),
+        )
     }
 
     private fun searchPermissions(): Array<String> =

@@ -6,39 +6,9 @@ import dev.mercury.launcher.domain.model.Handedness
 import dev.mercury.launcher.domain.model.ProfileType
 import dev.mercury.launcher.domain.model.WidgetSlot
 
-enum class ContextMode {
-    DEFAULT,
-    WORK,
-    FOCUS,
-    SLEEP,
-    TRAVEL,
-}
-
-data class PostureLayoutConfig(
-    val posture: DisplayPosture,
-    val favoriteKeys: List<String>,
-    val columnCount: Int = 1,
-    val handedness: Handedness = Handedness.RIGHT,
-    val widgetSlots: List<WidgetSlot> = emptyList(),
-) {
-    init {
-        require(columnCount in 1..4) { "columnCount must be in 1..4" }
-    }
-}
-
-data class ContextProfileConfig(
-    val id: String,
-    val name: String,
-    val mode: ContextMode,
-    val postureLayouts: Map<DisplayPosture, PostureLayoutConfig>,
-    val triggerTag: String? = null,
-) {
-    init {
-        require(id.isNotBlank()) { "profile id must not be blank" }
-        require(name.isNotBlank()) { "profile name must not be blank" }
-        require(postureLayouts.isNotEmpty()) { "postureLayouts must not be empty" }
-    }
-}
+typealias ContextMode = dev.mercury.launcher.domain.model.ContextMode
+typealias PostureLayoutConfig = dev.mercury.launcher.domain.model.PostureLayoutConfig
+typealias ContextProfileConfig = dev.mercury.launcher.domain.model.ContextProfileConfig
 
 class ProfileAndPostureEngine(
     private val profiles: List<ContextProfileConfig>,

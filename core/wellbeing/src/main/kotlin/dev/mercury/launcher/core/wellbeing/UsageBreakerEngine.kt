@@ -16,7 +16,9 @@ data class WellbeingPolicy(
 
     fun isQuietHour(hourOfDay: Int): Boolean {
         require(hourOfDay in 0..23) { "hourOfDay must be in 0..23" }
-        return if (quietStartHour <= quietEndHour) {
+        // Equal endpoints are a deliberate all-day focus lock, not a zero-length range.
+        if (quietStartHour == quietEndHour) return true
+        return if (quietStartHour < quietEndHour) {
             hourOfDay in quietStartHour until quietEndHour
         } else {
             hourOfDay >= quietStartHour || hourOfDay < quietEndHour

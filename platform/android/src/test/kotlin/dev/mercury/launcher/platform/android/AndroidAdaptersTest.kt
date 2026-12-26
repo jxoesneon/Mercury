@@ -1,6 +1,7 @@
 package dev.mercury.launcher.platform.android
 
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.os.TransactionTooLargeException
 import androidx.test.core.app.ApplicationProvider
@@ -15,6 +16,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.Instant
+import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -27,10 +30,15 @@ class AndroidAdaptersTest {
             override fun startListening() {
                 throw RuntimeException(TransactionTooLargeException("widget payload too large"))
             }
+
+            override fun allocateAppWidgetId(): Int {
+                throw RuntimeException("binder refused allocation")
+            }
         }
         val adapter = CrashGuardedWidgetHostAdapter(failingHost)
         adapter.startListening().isFailure.shouldBeTrue()
         val id = adapter.allocateWidgetId()
+        id shouldBe AppWidgetManager.INVALID_APPWIDGET_ID
         adapter.deleteWidgetId(id)
         adapter.stopListening()
     }
@@ -77,5 +85,11 @@ class AndroidAdaptersTest {
         val usage = AndroidUsageStatsAdapter(context, clock)
         usage.usageMinutesToday("com.example") shouldBe 0
         usage.totalLaunches("com.example") shouldBe 0
+
+        val now = Instant.parse("2024-01-02T15:00:00Z").toEpochMilli()
+        val utc = ZoneId.of("UTC")
+        usage.startOfLocalDayEpochMs(now, utc) shouldBe
+            Instant.parse("2024-01-02T00:00:00Z").toEpochMilli()
+        (usage.startOfLocalDayEpochMs(now, utc) == now - 86_400_000L).shouldBeFalse()
     }
 }

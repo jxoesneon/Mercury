@@ -65,6 +65,12 @@ object UniversalSearchEngine {
         val acronym = words.mapNotNull { it.firstOrNull() }.joinToString("")
         if (acronym.startsWith(query) && query.length >= 2) return 700
 
+        // A contiguous match inside a word or later word is much stronger
+        // evidence than a scattered subsequence, but weaker than acronym and
+        // prefix matches. Keep the fixed tiers ordered:
+        // exact(1000) > prefix(800+) > acronym(700) > substring(650) > T9(620) > fuzzy(<=450).
+        if (candidate.contains(query)) return 650
+
         if (query.all { it in '2'..'9' }) {
             val t9 = toT9Digits(candidate)
             if (t9.startsWith(query)) return 620

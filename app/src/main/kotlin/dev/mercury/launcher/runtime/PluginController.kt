@@ -15,6 +15,8 @@ import dev.mercury.launcher.pluginsdk.PluginSearchHit
 import dev.mercury.launcher.pluginsdk.WeatherSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -59,12 +61,26 @@ class PluginController(
     @Volatile
     private var activePlugins: List<DiscoveredPlugin> = emptyList()
 
+    /**
+     * Latest-call-wins refresh serialization: overlapping [refresh] invocations
+     * cancel the in-flight job, so a slow provider fetch started before a
+     * plugin disable can never overwrite state after the disable lands.
+     */
+    @Volatile
+    private var refreshJob: Job? = null
+
     /** Re-discovers providers, prunes stale cert pins, and refreshes data. */
     fun refresh() {
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             withContext(Dispatchers.IO) { discoverAndPrunePins() }
-            _weather.value = fetchWeather()
-            _agenda.value = fetchAgenda()
+            val weather = fetchWeather()
+            val agenda = fetchAgenda()
+            // Publish only when this refresh is still the latest — a superseded
+            // job that raced past cancellation must not resurrect stale data.
+            ensureActive()
+            _weather.value = weather
+            _agenda.value = agenda
         }
     }
 

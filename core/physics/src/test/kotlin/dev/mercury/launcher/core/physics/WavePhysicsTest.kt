@@ -49,6 +49,14 @@ class WavePhysicsTest {
         peakLeft.translationXPx shouldBe 80f
         peakLeft.scale shouldBe 1.4f
         WavePhysicsEngine.evaluateWave(100f, 100f, Handedness.RIGHT).proximity shouldBe 1f
+
+        val explicitRest = WavePhysicsEngine.evaluateWave(100f, 100f, Handedness.RIGHT, cfg, amplitude = 0f)
+        val nanAmplitude = WavePhysicsEngine.evaluateWave(100f, 100f, Handedness.RIGHT, cfg, amplitude = Float.NaN)
+        nanAmplitude shouldBe explicitRest
+        nanAmplitude.translationXPx shouldBe 0f
+        nanAmplitude.scale shouldBe 1f
+        val infiniteAmplitude = WavePhysicsEngine.evaluateWave(100f, 100f, Handedness.RIGHT, cfg, amplitude = Float.POSITIVE_INFINITY)
+        infiniteAmplitude shouldBe explicitRest
     }
 
     @Test
@@ -105,7 +113,34 @@ class WavePhysicsTest {
         abs(state.value) shouldBeLessThanOrEqual 0.5f
 
         shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, stiffness = 0f) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, stiffness = -1f) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, stiffness = Float.NaN) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, stiffness = Float.POSITIVE_INFINITY) }
         shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, damping = 0f) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, damping = -1f) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, damping = Float.NaN) }
         shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, dtSec = 0f) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, dtSec = -1f) }
+        shouldThrow<IllegalArgumentException> { WavePhysicsEngine.springSettle(state, 0f, dtSec = Float.POSITIVE_INFINITY) }
+    }
+
+    @Test
+    fun `springSettle substeps large jank spikes and guards non-finite state`() {
+        val stepped = WavePhysicsEngine.springSettle(
+            state = SpringState(value = 100f, velocity = 0f),
+            target = 0f,
+            dtSec = 0.5f,
+        )
+        stepped.value.isFinite().shouldBeTrue()
+        stepped.velocity.isFinite().shouldBeTrue()
+        abs(stepped.value) shouldBeLessThanOrEqual 100f
+
+        WavePhysicsEngine.springSettle(SpringState(Float.NaN, 0f), 0f) shouldBe SpringState(0f, 0f)
+        WavePhysicsEngine.springSettle(SpringState(0f, Float.POSITIVE_INFINITY), 0f) shouldBe SpringState(0f, 0f)
+        WavePhysicsEngine.springSettle(SpringState(0f, 0f), Float.NaN) shouldBe SpringState(0f, 0f)
+        WavePhysicsEngine.springSettle(
+            SpringState(Float.MAX_VALUE, 0f),
+            -Float.MAX_VALUE,
+        ) shouldBe SpringState(0f, 0f)
     }
 }

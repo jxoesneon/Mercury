@@ -48,9 +48,9 @@ object WavePhysicsEngine {
         }
         val normalized = distance / config.waveRadiusPx
         val proximity = (0.5f * (1f + cos(normalized * PI.toFloat()))).coerceIn(0f, 1f)
-        val amp = if (amplitude.isFinite()) amplitude.coerceIn(0f, 1f) else 1f
+        val amp = if (amplitude.isFinite()) amplitude.coerceIn(0f, 1f) else 0f
         val magnitude = config.maxDisplacementPx * proximity * amp
-        val signedTranslation = if (handedness == Handedness.RIGHT) -magnitude else magnitude
+        val signedTranslation = if (magnitude == 0f) 0f else if (handedness == Handedness.RIGHT) -magnitude else magnitude
         val scale = 1f + (config.maxScale - 1f) * proximity * amp
         return WaveTransform(
             translationXPx = signedTranslation,
@@ -90,11 +90,31 @@ object WavePhysicsEngine {
         damping: Float = 40f,
         dtSec: Float = 1f / 120f,
     ): SpringState {
-        require(stiffness > 0f && damping > 0f && dtSec > 0f) { "spring parameters must be positive" }
-        val displacement = state.value - target
-        val acceleration = -stiffness * displacement - damping * state.velocity
-        val nextVelocity = state.velocity + acceleration * dtSec
-        val nextValue = state.value + nextVelocity * dtSec
-        return SpringState(value = nextValue, velocity = nextVelocity)
+        require(stiffness.isFinite() && stiffness > 0f) { "stiffness must be finite and positive" }
+        require(damping.isFinite() && damping > 0f) { "damping must be finite and positive" }
+        require(dtSec.isFinite() && dtSec > 0f) { "dtSec must be finite and positive" }
+        if (!state.value.isFinite() || !state.velocity.isFinite() || !target.isFinite()) {
+            return SpringState(value = 0f, velocity = 0f)
+        }
+
+        // Semi-implicit Euler is stable for the launcher spring only at small
+        // steps. Split jank-spike frames instead of allowing one huge step to
+        // amplify velocity and diverge.
+        val maxStepSec = 1f / 30f
+        var remaining = dtSec
+        var value = state.value
+        var velocity = state.velocity
+        while (remaining > 0f) {
+            val step = minOf(remaining, maxStepSec)
+            val displacement = value - target
+            val acceleration = -stiffness * displacement - damping * velocity
+            velocity += acceleration * step
+            value += velocity * step
+            if (!value.isFinite() || !velocity.isFinite()) {
+                return SpringState(value = 0f, velocity = 0f)
+            }
+            remaining -= step
+        }
+        return SpringState(value = value, velocity = velocity)
     }
 }

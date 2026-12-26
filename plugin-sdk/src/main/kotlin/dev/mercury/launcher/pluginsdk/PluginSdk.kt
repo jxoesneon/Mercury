@@ -1,5 +1,7 @@
 package dev.mercury.launcher.pluginsdk
 
+import java.math.BigInteger
+
 enum class PluginCapability {
     WEATHER_PROVIDER,
     SEARCH_PROVIDER,
@@ -27,7 +29,10 @@ object PluginManifestValidator {
     private val pluginIdRegex = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
     private val semverRegex = Regex("^\\d+\\.\\d+\\.\\d+$")
 
-    fun validate(manifest: PluginManifest): ManifestValidationResult {
+    fun validate(
+        manifest: PluginManifest,
+        hostVersion: String = PluginBridgeContract.HOST_VERSION,
+    ): ManifestValidationResult {
         val errors = mutableListOf<String>()
         if (manifest.sdkVersion != 1) {
             errors += "sdkVersion must be 1"
@@ -47,8 +52,25 @@ object PluginManifestValidator {
         val minVer = manifest.minMercuryVersion
         if (minVer != null && !semverRegex.matches(minVer)) {
             errors += "minMercuryVersion must match major.minor.patch"
+        } else if (minVer != null) {
+            if (!semverRegex.matches(hostVersion)) {
+                errors += "hostVersion must match major.minor.patch"
+            } else if (compareSemanticVersions(minVer, hostVersion) > 0) {
+                errors += "minMercuryVersion $minVer exceeds host version $hostVersion"
+            }
         }
         return if (errors.isEmpty()) ManifestValidationResult.Valid else ManifestValidationResult.Invalid(errors)
+    }
+
+    /** Lexicographic-by-number semver comparison for strict major.minor.patch values. */
+    private fun compareSemanticVersions(left: String, right: String): Int {
+        val l = left.split('.').map(::BigInteger)
+        val r = right.split('.').map(::BigInteger)
+        for (index in 0..2) {
+            val cmp = l[index].compareTo(r[index])
+            if (cmp != 0) return cmp
+        }
+        return 0
     }
 }
 

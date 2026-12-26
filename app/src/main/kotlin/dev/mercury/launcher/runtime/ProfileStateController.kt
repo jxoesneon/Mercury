@@ -61,6 +61,18 @@ class ProfileStateController(
         refreshPrivateSpace()
     }
 
+    /**
+     * Controller-owned refresh trigger for broadcast receivers and lifecycle
+     * resume: re-reads the stored context profiles, rebuilds the posture engine,
+     * and re-queries platform private-space/secondary-profile state. INTEGRATION
+     * CONTRACT: call this (not a UI-layer hand-rolled refresh) from
+     * `PROFILE_AVAILABLE`/`PROFILE_UNAVAILABLE`/`MANAGED_PROFILE_*` broadcasts —
+     * [dev.mercury.launcher.receivers.SystemStateReceiver] already does.
+     */
+    fun refreshProfileStates() {
+        refresh()
+    }
+
     fun updatePosture(posture: DisplayPosture) {
         if (_posture.value == posture) return
         _posture.value = posture
@@ -183,28 +195,35 @@ class ProfileStateController(
     }
 
     /**
-     * [BackupProfile] only carries posture + favorites, so the remaining
-     * [PostureLayoutConfig] fields are filled from live store state: grid density
-     * defaults per posture (cover/phone single column, unfolded/desktop double —
-     * matching the `:core:profiles` convention), handedness from the global
-     * preference, and the current widget slots so the widget stack switches with
-     * the profile (@MER-PROF-01).
+     * [BackupProfile] only carries one (home) posture + favorites, but the
+     * engine keys layouts by posture — a 1-entry [ContextProfileConfig.postureLayouts]
+     * map makes `currentLayout()` resolve the SAME static layout forever and
+     * foldable posture switching never engages. So the stored layout is expanded
+     * across EVERY [DisplayPosture]: favorites/widgets/handedness are shared
+     * (they are the only payload a backup profile carries), while grid density
+     * follows each posture's default (cover/phone single column, unfolded/desktop
+     * double — matching the `:core:profiles` convention). Posture switching then
+     * genuinely re-resolves the layout, and the controller tracks posture state
+     * independently via [updatePosture], fed from MainActivity's folding-state
+     * input.
      */
     private fun BackupProfile.toContextProfileConfig(): ContextProfileConfig? {
         return runCatching {
+            val handedness = store.handedness.value
+            val widgets = store.widgetSlots.value
             ContextProfileConfig(
                 id = id,
                 name = name,
                 mode = ContextMode.DEFAULT,
-                postureLayouts = mapOf(
-                    posture to PostureLayoutConfig(
-                        posture = posture,
+                postureLayouts = DisplayPosture.entries.associateWith { p ->
+                    PostureLayoutConfig(
+                        posture = p,
                         favoriteKeys = favoriteKeys,
-                        columnCount = defaultColumnCount(posture),
-                        handedness = store.handedness.value,
-                        widgetSlots = store.widgetSlots.value,
-                    ),
-                ),
+                        columnCount = defaultColumnCount(p),
+                        handedness = handedness,
+                        widgetSlots = widgets,
+                    )
+                },
             )
         }.getOrNull()
     }

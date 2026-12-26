@@ -60,14 +60,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +87,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -92,6 +97,7 @@ import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -138,6 +144,9 @@ private val HOME_LIST_ITEM_SPACING = 6.dp
 
 /** Vertical travel after a long-press that switches a favorite into reorder mode. */
 private val FAVORITE_REORDER_ACTIVATION = 24.dp
+
+/** Distance from the list viewport edge that auto-scrolls during favorite reorder. */
+private val REORDER_EDGE_SCROLL_ZONE = 48.dp
 
 /** Release velocity (px/s) that triggers the root swipe callbacks. */
 private const val HOME_FLING_VELOCITY_PX_PER_SEC: Float = 1500f
@@ -395,6 +404,8 @@ fun MercuryHomeScreen(
     onSwipeUp: () -> Unit = {},
     /** "Remove widget" from a widget slot's long-press menu; arg is appWidgetId. */
     onRemoveWidget: (appWidgetId: Int) -> Unit = {},
+    /** Launches the system widget picker to add a new home widget. */
+    onPickWidget: () -> Unit = {},
     /**
      * When true the system wallpaper is drawn behind this surface
      * (`windowShowWallpaper`); the scrim stays translucent instead of falling
@@ -419,13 +430,27 @@ fun MercuryHomeScreen(
     onAssistant: () -> Unit = {},
     /** Permission hint row tapped — host opens app settings. */
     onOpenSearchSettings: () -> Unit = {},
+    /** Single tap on the clock (e.g. open the clock app); double-tap still wins. */
+    onClockTap: () -> Unit = {},
+    /** Single tap on the date/weather line (e.g. open the calendar). */
+    onDateTap: () -> Unit = {},
+    /**
+     * Minimal badge mode: numeric unread badges stay, but inline notification
+     * preview text rows are suppressed entirely.
+     */
+    minimalBadgesOnly: Boolean = false,
 ) {
     val hasWallpaper = wallpaper != null || showsSystemWallpaper
     val colors = rememberHomeColors(state.wallpaperPalette, hasWallpaper)
     val scope = rememberCoroutineScope()
     var scrubBucket by remember { mutableStateOf<Char?>(null) }
 
-    val appsById = remember(state) {
+    // Keyed on the actual inputs, not the whole state object: clock ticks and
+    // other unrelated emissions must not rebuild this O(apps) map.
+    val appsById = remember(
+        state.sections, state.favorites, state.searchRows,
+        state.privateApps, state.appsByCanonicalId,
+    ) {
         buildMap {
             state.sections.forEach { section ->
                 section.apps.forEach { put(it.key.toCanonicalId(), it) }
@@ -500,9 +525,18 @@ fun MercuryHomeScreen(
                 ?: MERCURY_FAVORITES_BUCKET
         }
     }
+    // Taps settle with an animated scroll; active scrubs snap instantly so
+    // the list tracks the finger instead of trailing it with a queue of
+    // animateScrollToItem launches.
     val selectBucket: (Char, Boolean) -> Unit = { bucket, isSnapTarget ->
         bucketAnchors[bucket]?.let { anchor ->
             scope.launch { listState.animateScrollToItem(anchor) }
+        }
+        onSelectBucket(bucket, isSnapTarget)
+    }
+    val scrubSelectBucket: (Char, Boolean) -> Unit = { bucket, isSnapTarget ->
+        bucketAnchors[bucket]?.let { anchor ->
+            scope.launch { listState.scrollToItem(anchor) }
         }
         onSelectBucket(bucket, isSnapTarget)
     }
@@ -520,6 +554,9 @@ fun MercuryHomeScreen(
         .union(WindowInsets.displayCutout)
         .union(WindowInsets.ime)
 
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -527,8 +564,13 @@ fun MercuryHomeScreen(
             // Fast vertical flings that children leave unconsumed (e.g. over the
             // header or when the list cannot scroll) fire the swipe callbacks;
             // slow drags and real list scrolling stay with the LazyColumn.
-            .pointerInput(onSwipeUp, onSwipeDown) {
-                detectHomeSwipeFlings(onSwipeUp = onSwipeUp, onSwipeDown = onSwipeDown)
+            // rememberUpdatedState: keyed on Unit so new lambda instances never
+            // restart the detector and abort in-flight gestures.
+            .pointerInput(Unit) {
+                detectHomeSwipeFlings(
+                    onSwipeUp = { currentOnSwipeUp() },
+                    onSwipeDown = { currentOnSwipeDown() },
+                )
             },
     ) {
         if (wallpaper != null) {
@@ -560,6 +602,8 @@ fun MercuryHomeScreen(
                 onOpenSettings = onOpenSettings,
                 onOpenNotificationAccess = onOpenNotificationAccess,
                 onClockDoubleTap = onClockDoubleTap,
+                onClockTap = onClockTap,
+                onDateTap = onDateTap,
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -588,15 +632,30 @@ fun MercuryHomeScreen(
                                 app = row.app,
                                 icon = state.appIcons[row.app.key.toCanonicalId()],
                                 badgeCount = state.badgeCounts[row.app.key.toCanonicalId()] ?: 0,
-                                notifications = state.inlineNotifications[row.app.key.packageName].orEmpty(),
+                                notifications = state.inlineNotifications[
+                                    notificationKeyFor(row.app.key.toCanonicalId()),
+                                ].orEmpty(),
                                 colors = colors,
                                 showLaunchMetadata = state.showLaunchMetadata,
                                 onClick = { onLaunchApp(row.app.key) },
+                                // Same long-press context actions as the main
+                                // list rows: favorite/hide/rename/folder and
+                                // unarchive routing must not disappear just
+                                // because the row surfaced through search.
+                                isFavorite = row.app.key.toCanonicalId() in favoriteIds,
+                                onAppAction = { action -> onAppAction(row.app, action) },
+                                onRename = { label -> onRenameApp(row.app, label) },
+                                folders = state.folders,
+                                onAddToFolder = { folderId -> onAddToFolder(row.app, folderId) },
+                                onCreateFolder = { name -> onCreateFolder(row.app, name) },
                                 onOpenNotification = onOpenNotification,
                                 onDismissNotification = onDismissNotification,
                                 onReplyNotification = onReplyNotification,
                                 onPopup = { onAppAction(row.app, AppAction.POPUP) },
                                 popupSwipeRight = state.handedness == Handedness.RIGHT,
+                                onUnarchive = { onUnarchiveApp(row.app) },
+                                archivedLabel = state.archivedLabel,
+                                minimalBadgesOnly = minimalBadgesOnly,
                             )
                             is MercurySearchRow.Extra -> ExtraSearchResultRow(
                                 result = row.result,
@@ -637,6 +696,7 @@ fun MercuryHomeScreen(
                                 colors = colors,
                                 onRemoveWidget = onRemoveWidget,
                                 onResizeWidget = onResizeWidget,
+                                onPickWidget = onPickWidget,
                             )
                         }
                     }
@@ -677,7 +737,9 @@ fun MercuryHomeScreen(
                                 app = row.app,
                                 icon = state.appIcons[row.app.key.toCanonicalId()],
                                 badgeCount = state.badgeCounts[row.app.key.toCanonicalId()] ?: 0,
-                                notifications = state.inlineNotifications[row.app.key.packageName].orEmpty(),
+                                notifications = state.inlineNotifications[
+                                    notificationKeyFor(row.app.key.toCanonicalId()),
+                                ].orEmpty(),
                                 colors = colors,
                                 showLaunchMetadata = state.showLaunchMetadata,
                                 onClick = { onLaunchApp(row.app.key) },
@@ -692,6 +754,8 @@ fun MercuryHomeScreen(
                                 reorderIndex = index,
                                 reorderCount = state.favorites.size,
                                 onReorder = onReorderFavorite,
+                                reorderListState = listState,
+                                reorderLazyBaseIndex = widgetRowCount,
                                 onOpenNotification = onOpenNotification,
                                 onDismissNotification = onDismissNotification,
                                 onReplyNotification = onReplyNotification,
@@ -699,12 +763,15 @@ fun MercuryHomeScreen(
                                 popupSwipeRight = state.handedness == Handedness.RIGHT,
                                 onUnarchive = { onUnarchiveApp(row.app) },
                                 archivedLabel = state.archivedLabel,
+                                minimalBadgesOnly = minimalBadgesOnly,
                             )
                             is HomeRow.SectionAppRow -> AppListRow(
                                 app = row.app,
                                 icon = state.appIcons[row.app.key.toCanonicalId()],
                                 badgeCount = state.badgeCounts[row.app.key.toCanonicalId()] ?: 0,
-                                notifications = state.inlineNotifications[row.app.key.packageName].orEmpty(),
+                                notifications = state.inlineNotifications[
+                                    notificationKeyFor(row.app.key.toCanonicalId()),
+                                ].orEmpty(),
                                 colors = colors,
                                 showLaunchMetadata = state.showLaunchMetadata,
                                 onClick = { onLaunchApp(row.app.key) },
@@ -721,6 +788,7 @@ fun MercuryHomeScreen(
                                 popupSwipeRight = state.handedness == Handedness.RIGHT,
                                 onUnarchive = { onUnarchiveApp(row.app) },
                                 archivedLabel = state.archivedLabel,
+                                minimalBadgesOnly = minimalBadgesOnly,
                             )
                             is HomeRow.FolderRow -> PopupFolderRow(
                                 folder = row.folder,
@@ -767,6 +835,7 @@ fun MercuryHomeScreen(
                 buckets = railBuckets,
                 handedness = state.handedness,
                 onSelectBucket = selectBucket,
+                onScrubBucket = scrubSelectBucket,
                 modifier = Modifier
                     .align(
                         if (state.handedness == Handedness.RIGHT) {
@@ -856,33 +925,45 @@ private suspend fun PointerInputScope.detectHomeSwipeFlings(
             }
         }
         record(down)
-        var consumedByChild = false
-        var absDx = 0f
-        var absDy = 0f
+        // Consumption tracking covers POSITION CHANGES only. Clickable rows
+        // consume the initial down for press tracking — and once that down is
+        // consumed `isConsumed` keeps reporting true for the rest of the
+        // stream, which used to disqualify every fling starting on a row even
+        // when nothing ever scrolled. A child that actually drags or scrolls
+        // consumes the move deltas, and only that marks the gesture claimed.
+        var positionConsumedByChild = false
+        val startX = down.position.x
+        val startY = down.position.y
         while (true) {
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull { it.id == down.id } ?: break
             if (!change.pressed) {
+                // Net displacement, not the cumulative |delta| sum: jittery
+                // fingers that wander back and forth must not accumulate
+                // enough absolute travel to false-trigger a fling.
+                val netDx = change.position.x - startX
+                val netDy = change.position.y - startY
                 if (
-                    !consumedByChild &&
-                    absDy >= minTravelPx &&
-                    absDy > absDx &&
+                    !positionConsumedByChild &&
+                    abs(netDy) >= minTravelPx &&
+                    abs(netDy) > abs(netDx) &&
                     samples.size >= 2
                 ) {
-                    val (startT, startY) = samples.first()
+                    val (startT, sampleStartY) = samples.first()
                     val dtMs = (change.uptimeMillis - startT).coerceAtLeast(1)
-                    val velocityY = (change.position.y - startY) * 1000f / dtMs
+                    val velocityY = (change.position.y - sampleStartY) * 1000f / dtMs
                     when {
-                        velocityY >= HOME_FLING_VELOCITY_PX_PER_SEC -> onSwipeDown()
-                        velocityY <= -HOME_FLING_VELOCITY_PX_PER_SEC -> onSwipeUp()
+                        netDy > 0 && velocityY >= HOME_FLING_VELOCITY_PX_PER_SEC -> onSwipeDown()
+                        netDy < 0 && velocityY <= -HOME_FLING_VELOCITY_PX_PER_SEC -> onSwipeUp()
                     }
                 }
                 break
             }
-            val delta = change.positionChangeIgnoreConsumed()
-            absDx += abs(delta.x)
-            absDy += abs(delta.y)
-            if (change.isConsumed) consumedByChild = true
+            // Any consumed portion of a move means a child is dragging or
+            // scrolling this gesture; unconsumed moves keep the fling alive.
+            if (change.positionChange() != change.positionChangeIgnoreConsumed()) {
+                positionConsumedByChild = true
+            }
             record(change)
         }
     }
@@ -1001,6 +1082,55 @@ internal fun computeRailAnchors(rows: List<HomeRow>, widgetRowCount: Int): Map<C
     return anchors
 }
 
+/**
+ * Inline notification previews are keyed per profile as `packageName#PROFILE`
+ * (e.g. `com.whatsapp#PERSONAL`). Derives that key from a canonical app id of
+ * the form `packageName/activityName#PROFILE`; ids without a profile suffix
+ * fall back to the bare package name.
+ */
+internal fun notificationKeyFor(canonicalId: String): String {
+    val profile = canonicalId.substringAfter('#', missingDelimiterValue = "")
+    val pkg = canonicalId.substringBefore('/').substringBefore('#')
+    return if (profile.isEmpty()) pkg else "$pkg#$profile"
+}
+
+/** Measured position of a visible favorite row, in LazyColumn viewport pixels. */
+internal data class ReorderItemOffset(
+    val index: Int,
+    val offset: Int,
+    val size: Int,
+)
+
+/**
+ * Drop-target computation for favorite reorder. Rows carrying inline
+ * notification previews are taller than the fixed `rowHeight + spacing`
+ * pitch, so when measured viewport offsets are available the target is the
+ * slot whose center is nearest the dragged row's center; otherwise the fixed
+ * pitch fallback reproduces the original rounding behavior.
+ */
+internal fun computeReorderTargetIndex(
+    fromIndex: Int,
+    dragOffsetYPx: Float,
+    visibleItems: List<ReorderItemOffset>,
+    reorderCount: Int,
+    fallbackPitchPx: Float,
+): Int {
+    val maxIndex = (reorderCount - 1).coerceAtLeast(0)
+    val pitch = fallbackPitchPx.coerceAtLeast(1f)
+    val fallback = (fromIndex + (dragOffsetYPx / pitch).roundToInt()).coerceIn(0, maxIndex)
+    val candidates = visibleItems.filter { it.index in 0..maxIndex }
+    val from = candidates.firstOrNull { it.index == fromIndex } ?: return fallback
+    if (candidates.size < 2) return fallback
+    val draggedCenter = from.offset + from.size / 2f + dragOffsetYPx
+    return candidates
+        .minByOrNull { candidate ->
+            abs((candidate.offset + candidate.size / 2f) - draggedCenter)
+        }
+        ?.index
+        ?.coerceIn(0, maxIndex)
+        ?: fallback
+}
+
 // ---------------------------------------------------------------------------
 // Header: Niagara-style outlined clock, date/weather, slots and affordances
 // ---------------------------------------------------------------------------
@@ -1015,18 +1145,26 @@ private fun AtAGlanceHeader(
     onOpenSettings: (() -> Unit)?,
     onOpenNotificationAccess: (() -> Unit)?,
     onClockDoubleTap: (() -> Unit)?,
+    onClockTap: () -> Unit = {},
+    onDateTap: () -> Unit = {},
 ) {
     val strokeWidth = with(LocalDensity.current) { 1.6.dp.toPx() }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = clockLabel,
-                modifier = if (onClockDoubleTap != null) {
-                    Modifier.pointerInput(Unit) {
-                        detectTapGestures(onDoubleTap = { onClockDoubleTap() })
-                    }
-                } else {
-                    Modifier
+                modifier = Modifier.pointerInput(Unit) {
+                    // Single taps fire the clock callback; a double tap still
+                    // wins the lock gesture (detectTapGestures prefers the
+                    // double-tap when it arrives inside the timeout).
+                    detectTapGestures(
+                        onTap = { onClockTap() },
+                        // Null when no lock gesture is wired so single taps
+                        // are not delayed by the double-tap timeout.
+                        onDoubleTap = onClockDoubleTap?.let { lock ->
+                            { _: Offset -> lock() }
+                        },
+                    )
                 },
                 style = MaterialTheme.typography.displayLarge.copy(
                     fontSize = 72.sp,
@@ -1037,6 +1175,9 @@ private fun AtAGlanceHeader(
             )
             Text(
                 text = subtitle,
+                modifier = Modifier.pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDateTap() })
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
             )
@@ -1277,10 +1418,27 @@ private fun AppListRow(
     onUnarchive: (() -> Unit)? = null,
     /** Marker text for archived apps. */
     archivedLabel: String = "Archived",
+    /**
+     * Home list state for reorder: enables measured (variable-height) drop
+     * targets and edge auto-scroll while dragging. Null keeps the fixed-pitch
+     * fallback and disables edge scrolling.
+     */
+    reorderListState: LazyListState? = null,
+    /** LazyColumn index of the first favorite row (widget pager offset). */
+    reorderLazyBaseIndex: Int = 0,
+    /** Suppress inline notification preview text rows; badges still show. */
+    minimalBadgesOnly: Boolean = false,
 ) {
     // Sensitive-redacted payloads never reach the UI; filter again here so a
-    // caller that forgets cannot leak them.
-    val notif = notifications.firstOrNull { !it.isSensitiveRedacted }
+    // caller that forgets cannot leak them. Minimal-badge mode suppresses the
+    // preview row entirely while the numeric badge count is unaffected.
+    val notif = if (minimalBadgesOnly) {
+        null
+    } else {
+        notifications.firstOrNull { !it.isSensitiveRedacted }
+    }
+    val haptics = LocalHapticFeedback.current
+    val rowScope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
     var renameDialogVisible by remember { mutableStateOf(false) }
     var folderDialogVisible by remember { mutableStateOf(false) }
@@ -1338,6 +1496,7 @@ private fun AppListRow(
                         Modifier.pointerInput(reorderIndex, reorderCount) {
                             val activationPx = FAVORITE_REORDER_ACTIVATION.toPx()
                             val spacingPx = HOME_LIST_ITEM_SPACING.toPx()
+                            val edgeZonePx = REORDER_EDGE_SCROLL_ZONE.toPx()
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 // Manual long-press wait: same semantics as
@@ -1386,8 +1545,13 @@ private fun AppListRow(
                                 }
                                 if (cancelled) return@awaitEachGesture
                                 down.consume()
+                                // Niagara parity: picking up a row with a
+                                // long-press gives haptic feedback.
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 var accumulated = 0f
                                 var dragging = false
+                                var edgeScrollJob: Job? = null
+                                var settleLaunched = false
                                 try {
                                     while (true) {
                                         val event = awaitPointerEvent()
@@ -1415,17 +1579,120 @@ private fun AppListRow(
                                             dragging = true
                                             reorderDragging = true
                                             menuExpanded = false
+                                            // Edge auto-scroll: while the
+                                            // dragged row sits within
+                                            // REORDER_EDGE_SCROLL_ZONE of the
+                                            // viewport edge, scroll the list
+                                            // proportionally to the penetration
+                                            // depth so long favorite lists can
+                                            // be reordered across the screen.
+                                            val ls = reorderListState
+                                            if (ls != null) {
+                                                val lazyIndex =
+                                                    reorderLazyBaseIndex + reorderIndex
+                                                edgeScrollJob = rowScope.launch {
+                                                    while (true) {
+                                                        val info = ls.layoutInfo
+                                                        val itemInfo = info.visibleItemsInfo
+                                                            .firstOrNull { it.index == lazyIndex }
+                                                        if (itemInfo != null) {
+                                                            val draggedTop =
+                                                                itemInfo.offset + reorderDragOffsetY
+                                                            val draggedBottom =
+                                                                draggedTop + itemInfo.size
+                                                            val maxStep = edgeZonePx * 0.5f
+                                                            val bottomPen = draggedBottom -
+                                                                (info.viewportEndOffset - edgeZonePx)
+                                                            val topPen =
+                                                                (info.viewportStartOffset + edgeZonePx) -
+                                                                    draggedTop
+                                                            val amount = when {
+                                                                bottomPen > 0f ->
+                                                                    (bottomPen / edgeZonePx * maxStep)
+                                                                        .coerceIn(0f, maxStep)
+                                                                topPen > 0f ->
+                                                                    -(topPen / edgeZonePx * maxStep)
+                                                                        .coerceIn(0f, maxStep)
+                                                                else -> 0f
+                                                            }
+                                                            if (amount != 0f) {
+                                                                val consumedScroll =
+                                                                    ls.dispatchRawDelta(amount)
+                                                                // The content moves
+                                                                // under the finger, so the
+                                                                // drag offset must absorb
+                                                                // whatever was scrolled.
+                                                                accumulated += consumedScroll
+                                                                reorderDragOffsetY = accumulated
+                                                            }
+                                                        }
+                                                        delay(16)
+                                                    }
+                                                }
+                                            }
                                         }
                                         if (dragging) reorderDragOffsetY = accumulated
                                     }
                                     if (dragging) {
-                                        val pitch = (rowHeightPx + spacingPx)
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                        // Rows with inline notification previews
+                                        // are taller than the fixed pitch, so the
+                                        // drop target prefers measured viewport
+                                        // offsets over rowHeight + spacing.
+                                        val fallbackPitch = (rowHeightPx + spacingPx)
                                             .coerceAtLeast(1f)
-                                        val target = (reorderIndex +
-                                            (reorderDragOffsetY / pitch).roundToInt())
-                                            .coerceIn(0, (reorderCount - 1).coerceAtLeast(0))
+                                        val visibleOffsets = reorderListState
+                                            ?.layoutInfo
+                                            ?.visibleItemsInfo
+                                            ?.mapNotNull { info ->
+                                                val favIndex =
+                                                    info.index - reorderLazyBaseIndex
+                                                if (favIndex in 0 until reorderCount) {
+                                                    ReorderItemOffset(
+                                                        index = favIndex,
+                                                        offset = info.offset,
+                                                        size = info.size,
+                                                    )
+                                                } else {
+                                                    null
+                                                }
+                                            }
+                                            .orEmpty()
+                                        val target = computeReorderTargetIndex(
+                                            fromIndex = reorderIndex,
+                                            dragOffsetYPx = reorderDragOffsetY,
+                                            visibleItems = visibleOffsets,
+                                            reorderCount = reorderCount,
+                                            fallbackPitchPx = fallbackPitch,
+                                        )
                                         if (target != reorderIndex) {
                                             onReorder(reorderIndex, target)
+                                        }
+                                        // Settle into the target slot with a
+                                        // short animation instead of snapping
+                                        // the translation back to zero. Runs on
+                                        // the row scope: the gesture coroutine
+                                        // finishes here, but the row keeps the
+                                        // raised translation until the settle
+                                        // lands and clears it.
+                                        val settleTarget =
+                                            (target - reorderIndex) * fallbackPitch
+                                        if (abs(settleTarget - reorderDragOffsetY) > 0.5f) {
+                                            val startOffset = reorderDragOffsetY
+                                            settleLaunched = true
+                                            rowScope.launch {
+                                                val anim = Animatable(startOffset)
+                                                anim.animateTo(
+                                                    targetValue = settleTarget,
+                                                    animationSpec = tween(durationMillis = 150),
+                                                ) {
+                                                    reorderDragOffsetY = value
+                                                }
+                                                reorderDragging = false
+                                                reorderDragOffsetY = 0f
+                                            }
                                         }
                                     } else {
                                         // Long-press released without a drag:
@@ -1435,8 +1702,11 @@ private fun AppListRow(
                                         menuExpanded = true
                                     }
                                 } finally {
-                                    reorderDragging = false
-                                    reorderDragOffsetY = 0f
+                                    edgeScrollJob?.cancel()
+                                    if (!settleLaunched) {
+                                        reorderDragging = false
+                                        reorderDragOffsetY = 0f
+                                    }
                                 }
                             }
                         }
@@ -1445,11 +1715,56 @@ private fun AppListRow(
                     },
                 )
                 .padding(vertical = 4.dp, horizontal = 4.dp)
-                .semantics(mergeDescendants = true) {
+                // Descendants merge only when no interactive notification
+                // preview is present: merging would bury the preview's
+                // Reply/Dismiss buttons so TalkBack can never focus them.
+                .semantics(mergeDescendants = notif == null) {
                     contentDescription = buildString {
                         append(app.effectiveLabel)
                         if (badgeCount > 0) append(", $badgeCount unread")
                         notif?.let { append(", ${it.title}: ${it.text}") }
+                    }
+                    // Mirror the long-press menu as custom accessibility
+                    // actions so TalkBack users can reach them without the
+                    // long-press gesture.
+                    if (isFavorite != null) {
+                        val favorite = isFavorite == true
+                        customActions = buildList {
+                            add(
+                                CustomAccessibilityAction(
+                                    if (favorite) "Remove from favorites" else "Add to favorites",
+                                ) {
+                                    onAppAction(
+                                        if (favorite) AppAction.UNFAVORITE else AppAction.FAVORITE,
+                                    )
+                                    true
+                                },
+                            )
+                            add(
+                                CustomAccessibilityAction("Rename") {
+                                    renameDialogVisible = true
+                                    true
+                                },
+                            )
+                            add(
+                                CustomAccessibilityAction("Hide app") {
+                                    onAppAction(AppAction.HIDE)
+                                    true
+                                },
+                            )
+                            add(
+                                CustomAccessibilityAction("App info") {
+                                    onAppAction(AppAction.APP_INFO)
+                                    true
+                                },
+                            )
+                            add(
+                                CustomAccessibilityAction("Pop-up") {
+                                    onAppAction(AppAction.POPUP)
+                                    true
+                                },
+                            )
+                        }
                     }
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -2079,18 +2394,22 @@ private fun PopupFolderRow(
             // Widgets bound to this folder render inside the expanded view;
             // they never appear on the home surface itself.
             folder.widgetIds.forEach { widgetId ->
-                Spacer(modifier = Modifier.height(8.dp))
-                val hostView = folderWidgetViews[widgetId]
-                if (hostView == null) {
-                    MissingWidgetCard(colors) { onRemoveWidget(widgetId) }
-                } else {
-                    WidgetSlotCard(
-                        view = hostView,
-                        colors = colors,
-                        minHeightDp = 140,
-                        appWidgetId = widgetId,
-                        onRemove = { onRemoveWidget(widgetId) },
-                    )
+                // Keyed per widget id: unkeyed iteration recycles the wrong
+                // host view into a sibling slot when one widget is removed.
+                key(widgetId) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val hostView = folderWidgetViews[widgetId]
+                    if (hostView == null) {
+                        MissingWidgetCard(colors) { onRemoveWidget(widgetId) }
+                    } else {
+                        WidgetSlotCard(
+                            view = hostView,
+                            colors = colors,
+                            minHeightDp = 140,
+                            appWidgetId = widgetId,
+                            onRemove = { onRemoveWidget(widgetId) },
+                        )
+                    }
                 }
             }
         }
@@ -2296,14 +2615,20 @@ private fun WidgetSlotCard(
                 )
                 .semantics { contentDescription = "Home widget" },
         ) {
-            AndroidView(
-                factory = {
-                    // Host views can be re-attached on recomposition; detach any stale parent.
-                    (view.parent as? ViewGroup)?.removeView(view)
-                    view
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+            // Keyed on the view instance: factory runs exactly once per node,
+            // so when the host rebinds and hands in a different host view the
+            // old composition must be discarded rather than keep displaying
+            // the stale widget.
+            key(view) {
+                AndroidView(
+                    factory = {
+                        // Host views can be re-attached on recomposition; detach any stale parent.
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        view
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         if (hasMenu) {
             DropdownMenu(
@@ -2375,10 +2700,15 @@ private fun WidgetPagerRow(
     colors: HomeColors,
     onRemoveWidget: (Int) -> Unit,
     onResizeWidget: (appWidgetId: Int, minHeightDp: Int) -> Unit,
+    onPickWidget: () -> Unit = {},
 ) {
     val pagerState = rememberPagerState(pageCount = { slots.size })
     // The pager needs a bounded height; use the tallest slot's clamped height
-    // so shorter cards simply leave space below.
+    // so shorter cards simply leave space below. Per-page heights are not
+    // feasible here: HorizontalPager measures every page inside the pager's
+    // own fixed height constraint, and mid-swipe two pages are visible at
+    // once, so no single correct height exists — resizing the pager per page
+    // would reflow the whole LazyColumn below on every page change.
     val pagerHeightDp = slots.maxOf { it.minHeightDp.coerceIn(120, 320) } + 8
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -2402,12 +2732,30 @@ private fun WidgetPagerRow(
                         ),
                 )
             }
+            // Add-widget affordance: without it the only entry point was the
+            // folder menu, so home widgets were undiscoverable.
+            Box(
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(colors.cardBackground)
+                    .border(1.dp, colors.outline, CircleShape)
+                    .clickable(onClick = onPickWidget)
+                    .semantics { contentDescription = "Add widget" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+", color = colors.textFaint, fontSize = 12.sp)
+            }
         }
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(pagerHeightDp.dp),
+            // Keyed by appWidgetId: without this a removed widget leaves its
+            // composed page (and host view) recycled into the next slot.
+            key = { slots[it].appWidgetId },
         ) { page ->
             val slot = slots[page]
             val hostView = widgetViews[slot.appWidgetId]
@@ -2694,7 +3042,21 @@ fun WaveAlphabetScrollbar(
     onActiveBucketChange: (Char?) -> Unit = {},
     /** Passive highlight for the section under the list's first visible row. */
     highlightedBucket: Char? = null,
+    /**
+     * Scrub-drag bucket selection; defaults to [onSelectBucket] when null.
+     * Hosts pass an instant-scroll variant here so the list tracks the finger
+     * instead of trailing it with animations, while plain taps stay animated.
+     */
+    onScrubBucket: ((Char, Boolean) -> Unit)? = null,
 ) {
+    // Gesture handlers below live inside long-running pointerInput coroutines
+    // keyed only on `buckets`; without rememberUpdatedState they would close
+    // over the first composition's callbacks (and their captured anchor maps)
+    // forever, scrolling to stale offsets after favorites/folders change.
+    val currentOnSelectBucket by rememberUpdatedState(onSelectBucket)
+    val currentOnScrubBucket by rememberUpdatedState(onScrubBucket)
+    val currentOnActiveBucketChange by rememberUpdatedState(onActiveBucketChange)
+    val currentActiveBuckets by rememberUpdatedState(activeBuckets)
     var pointerY by remember { mutableStateOf<Float?>(null) }
     var trackHeightPx by remember { mutableFloatStateOf(1f) }
     val waveConfig = remember { WaveConfig() }
@@ -2749,7 +3111,7 @@ fun WaveAlphabetScrollbar(
                     customActions = buckets.map { bucket ->
                         val name = if (bucket == MERCURY_FAVORITES_BUCKET) "favorites" else bucket.toString()
                         CustomAccessibilityAction("Jump to $name") {
-                            onSelectBucket(bucket, bucket in activeBuckets)
+                            currentOnSelectBucket(bucket, bucket in currentActiveBuckets)
                             true
                         }
                     }
@@ -2767,8 +3129,9 @@ fun WaveAlphabetScrollbar(
                             lastBucket = null
                             bucketAt(offset.y)?.let { bucket ->
                                 lastBucket = bucket
-                                onSelectBucket(bucket, bucket in activeBuckets)
-                                onActiveBucketChange(bucket)
+                                val select = currentOnScrubBucket ?: currentOnSelectBucket
+                                select(bucket, bucket in currentActiveBuckets)
+                                currentOnActiveBucketChange(bucket)
                             }
                         },
                         onVerticalDrag = { change, _ ->
@@ -2777,20 +3140,21 @@ fun WaveAlphabetScrollbar(
                             val bucket = bucketAt(change.position.y)
                             if (bucket != null && bucket != lastBucket) {
                                 lastBucket = bucket
-                                onSelectBucket(bucket, bucket in activeBuckets)
-                                onActiveBucketChange(bucket)
+                                val select = currentOnScrubBucket ?: currentOnSelectBucket
+                                select(bucket, bucket in currentActiveBuckets)
+                                currentOnActiveBucketChange(bucket)
                             }
                         },
                         onDragEnd = {
                             pointerY = null
                             lastBucket = null
-                            onActiveBucketChange(null)
+                            currentOnActiveBucketChange(null)
                             settleWave()
                         },
                         onDragCancel = {
                             pointerY = null
                             lastBucket = null
-                            onActiveBucketChange(null)
+                            currentOnActiveBucketChange(null)
                             settleWave()
                         },
                     )
@@ -2799,7 +3163,7 @@ fun WaveAlphabetScrollbar(
                 .pointerInput(buckets) {
                     detectTapGestures { offset ->
                         bucketAt(offset.y)?.let {
-                            onSelectBucket(it, it in activeBuckets)
+                            currentOnSelectBucket(it, it in currentActiveBuckets)
                         }
                     }
                 },

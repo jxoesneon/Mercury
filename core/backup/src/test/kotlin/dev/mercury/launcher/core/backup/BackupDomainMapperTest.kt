@@ -1,97 +1,206 @@
 package dev.mercury.launcher.core.backup
 
+import dev.mercury.launcher.domain.model.ContextMode
+import dev.mercury.launcher.domain.model.ContextProfileConfig
 import dev.mercury.launcher.domain.model.DisplayPosture
 import dev.mercury.launcher.domain.model.Handedness
+import dev.mercury.launcher.domain.model.HomeConfiguration
 import dev.mercury.launcher.domain.model.IconOverridePreference
 import dev.mercury.launcher.domain.model.IconPackPreference
 import dev.mercury.launcher.domain.model.LauncherPreferences
+import dev.mercury.launcher.domain.model.NotificationRulesPreference
 import dev.mercury.launcher.domain.model.PopupFolder
+import dev.mercury.launcher.domain.model.PostureLayoutConfig
+import dev.mercury.launcher.domain.model.PrivateSpacePreference
+import dev.mercury.launcher.domain.model.SearchBangPreference
+import dev.mercury.launcher.domain.model.WellbeingPreference
+import dev.mercury.launcher.domain.model.WidgetSlot
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 
 class BackupDomainMapperTest {
 
-    private fun backup(): MercuryBackupV1 = MercuryBackupV1(
-        createdAtEpochMs = 1_700_000_000_000L,
-        handedness = Handedness.LEFT,
-        favorites = listOf("com.mail/Main#PERSONAL"),
-        folders = listOf(
-            BackupFolder("f1", "Commute", listOf("com.maps/Main#PERSONAL"), hideMembersFromAllApps = true),
-        ),
-        hiddenApps = listOf("com.bloat/Main#PERSONAL"),
-        renamedApps = mapOf("com.mail/Main#PERSONAL" to "Inbox"),
-        profiles = listOf(
-            BackupProfile("work", "Work", DisplayPosture.FOLDABLE_COVER, listOf("com.mail/Main#PERSONAL")),
-        ),
-        notificationRules = BackupNotificationRules(120, true, listOf("com.signal"), listOf("com.promo")),
-        wellbeingConfig = BackupWellbeingConfig(true, 20, 10, listOf("com.social")),
-        searchBangs = listOf(BackupSearchBang("!gh", "GitHub", "https://github.com/search?q={q}")),
+    private val widget = WidgetSlot(
+        appWidgetId = 42,
+        providerComponent = "com.weather/WeatherProvider",
+        minWidthDp = 240,
+        minHeightDp = 120,
+        pageIndex = 1,
+        columnSpan = 2,
+        rowSpan = 1,
     )
 
-    @Test
-    fun `folder mapping round-trips and drops widget ids that schema v1 lacks`() {
-        val domain = PopupFolder("f1", "Work", listOf("a/b#PERSONAL"), hideMembersFromAllApps = true, widgetIds = listOf(7))
-        val backupFolder = BackupDomainMapper.toBackupFolder(domain)
-        backupFolder shouldBe BackupFolder("f1", "Work", listOf("a/b#PERSONAL"), true)
-        BackupDomainMapper.toDomainFolder(backupFolder) shouldBe domain.copy(widgetIds = emptyList())
-    }
-
-    @Test
-    fun `toPreferences maps every schema slice including active profile and posture`() {
-        val prefs = BackupDomainMapper.toPreferences(backup())
-
-        prefs.handedness shouldBe Handedness.LEFT
-        prefs.home.favoriteKeys shouldBe listOf("com.mail/Main#PERSONAL")
-        prefs.home.folders shouldBe listOf(
-            PopupFolder("f1", "Commute", listOf("com.maps/Main#PERSONAL"), hideMembersFromAllApps = true),
+    private fun preferences(): LauncherPreferences {
+        val profile = ContextProfileConfig(
+            id = "work",
+            name = "Work",
+            mode = ContextMode.WORK,
+            triggerTag = "tasker:work",
+            postureLayouts = mapOf(
+                DisplayPosture.PHONE_PORTRAIT to PostureLayoutConfig(
+                    posture = DisplayPosture.PHONE_PORTRAIT,
+                    favoriteKeys = listOf("com.mail/Main#PERSONAL"),
+                    columnCount = 1,
+                    handedness = Handedness.RIGHT,
+                ),
+                DisplayPosture.FOLDABLE_COVER to PostureLayoutConfig(
+                    posture = DisplayPosture.FOLDABLE_COVER,
+                    favoriteKeys = listOf("com.maps/Main#PERSONAL"),
+                    columnCount = 2,
+                    handedness = Handedness.LEFT,
+                    widgetSlots = listOf(widget),
+                ),
+            ),
         )
-        prefs.home.hiddenAppKeys shouldBe setOf("com.bloat/Main#PERSONAL")
-        prefs.home.renamedApps shouldBe mapOf("com.mail/Main#PERSONAL" to "Inbox")
-        prefs.notificationRules.whitelistedPackages shouldBe setOf("com.signal")
-        prefs.notificationRules.digestIntervalMinutes shouldBe 120
-        prefs.wellbeing.strictPackages shouldBe setOf("com.social")
-        prefs.wellbeing.strictLaunchDelaySeconds shouldBe 10
-        prefs.searchBangs.single().trigger shouldBe "!gh"
-        prefs.activeProfileId shouldBe "work"
-        prefs.activePosture shouldBe DisplayPosture.FOLDABLE_COVER
-    }
-
-    @Test
-    fun `toPreferences falls back to defaults when backup has no profiles`() {
-        val prefs = BackupDomainMapper.toPreferences(backup().copy(profiles = emptyList()))
-        prefs.activeProfileId shouldBe "default"
-        prefs.activePosture shouldBe DisplayPosture.PHONE_PORTRAIT
-    }
-
-    @Test
-    fun `fromPreferences re-encodes through the v1 codec losslessly`() {
-        val source = backup()
-        val prefs = BackupDomainMapper.toPreferences(source).copy(
+        return LauncherPreferences(
+            handedness = Handedness.LEFT,
+            home = HomeConfiguration(
+                favoriteKeys = listOf("com.mail/Main#PERSONAL", "com.maps/Main#PERSONAL"),
+                folders = listOf(
+                    PopupFolder(
+                        id = "f1",
+                        name = "Commute",
+                        appKeys = listOf("com.maps/Main#PERSONAL"),
+                        hideMembersFromAllApps = true,
+                        widgetIds = listOf(7),
+                    ),
+                ),
+                hiddenAppKeys = setOf("z.hidden/Main#PERSONAL", "a.bloat/Main#PERSONAL"),
+                renamedApps = mapOf("com.mail/Main#PERSONAL" to "Inbox"),
+                widgetSlots = listOf(widget),
+            ),
+            notificationRules = NotificationRulesPreference(
+                digestIntervalMinutes = 120,
+                whitelistMode = true,
+                whitelistedPackages = setOf("z.signal", "a.signal"),
+                mutedPackages = setOf("z.promo", "a.promo"),
+                showMinimalBadgesOnly = true,
+            ),
+            wellbeing = WellbeingPreference(
+                enabled = true,
+                gentleNudgeMinutes = 20,
+                strictLaunchDelaySeconds = 10,
+                strictPackages = setOf("z.social", "a.social"),
+                quietStartHour = 22,
+                quietEndHour = 7,
+            ),
+            searchBangs = listOf(SearchBangPreference("!gh", "GitHub", "https://github.com/search?q={q}")),
             iconPack = IconPackPreference(
                 activePackPackage = "com.pack",
                 perAppOverrides = mapOf(
                     "com.mail/Main#PERSONAL" to IconOverridePreference("com.pack", "ic_mail"),
                 ),
+                monochromeEnabled = true,
+                monochromeOptOutPackages = setOf("z.camera", "a.camera"),
             ),
+            activeProfileId = "work",
+            activePosture = DisplayPosture.FOLDABLE_INNER,
+            privateSpace = PrivateSpacePreference(
+                hasPrivateProfile = true,
+                isLocked = true,
+                entryPointHiddenWhenLocked = false,
+            ),
+            profiles = listOf(profile),
         )
-        val reExported = BackupDomainMapper.fromPreferences(
-            preferences = prefs,
-            createdAtEpochMs = source.createdAtEpochMs,
-            profiles = source.profiles,
-        )
-        reExported shouldBe source.copy(
-            hiddenApps = prefs.home.hiddenAppKeys.toList(),
-        )
-        // the mapped model still round-trips through the v1 codec
-        MercuryBackupCodec.decodeJson(MercuryBackupCodec.encodeJson(reExported)) shouldBe reExported
     }
 
     @Test
-    fun `fromPreferences defaults to no profiles when none are supplied`() {
-        val prefs = BackupDomainMapper.toPreferences(backup())
-        val exported = BackupDomainMapper.fromPreferences(prefs, createdAtEpochMs = 5L)
-        exported.profiles shouldBe emptyList()
+    fun `v2 preferences round-trip every field including actual active markers and profile layouts`() {
+        val source = preferences()
+        val exported = BackupDomainMapper.fromPreferencesV2(source, createdAtEpochMs = 123L)
+
+        exported.format shouldBe MERCURY_BACKUP_V2_FORMAT
+        exported.activeProfileId shouldBe "work"
+        exported.activePosture shouldBe DisplayPosture.FOLDABLE_INNER
+        exported.hiddenApps shouldBe listOf("a.bloat/Main#PERSONAL", "z.hidden/Main#PERSONAL")
+        exported.notificationRules.whitelistedPackages shouldBe listOf("a.signal", "z.signal")
+        exported.notificationRules.mutedPackages shouldBe listOf("a.promo", "z.promo")
+        exported.notificationRules.showMinimalBadgesOnly shouldBe true
+        exported.wellbeingConfig.strictPackages shouldBe listOf("a.social", "z.social")
+        exported.wellbeingConfig.quietStartHour shouldBe 22
+        exported.iconPack.monochromeOptOutPackages shouldBe listOf("a.camera", "z.camera")
+        exported.widgetSlots.single().providerPackageName shouldBe "com.weather"
+        exported.widgetSlots.single().providerClassName shouldBe "WeatherProvider"
+        exported.widgetSlots.single().columnSpan shouldBe 2
+        exported.widgetSlots.single().sourceAppWidgetId shouldBe 42
+        exported.folders.single().hostLocalWidgetIds shouldBe listOf(7)
+        exported.profiles.single().mode shouldBe ContextMode.WORK
+        exported.profiles.single().triggerTag shouldBe "tasker:work"
+        exported.profiles.single().postureLayouts.map { it.columnCount } shouldBe listOf(2, 1)
+
+        val decoded = MercuryBackupCodec.decodeJson(MercuryBackupCodec.encodeJson(exported)) as MercuryBackupV2
+        decoded shouldBe exported
+        BackupDomainMapper.toPreferences(decoded) shouldBe source
+    }
+
+    @Test
+    fun `set-derived v2 export bytes are deterministic`() {
+        val source = preferences()
+        val first = MercuryBackupCodec.encodeJson(BackupDomainMapper.fromPreferencesV2(source, 99L))
+        val second = MercuryBackupCodec.encodeJson(BackupDomainMapper.fromPreferencesV2(source, 99L))
+        first shouldBe second
+        first.indexOf("a.bloat") shouldBeLessThanInReport first.indexOf("z.hidden")
+        first.indexOf("a.signal") shouldBeLessThanInReport first.indexOf("z.signal")
+    }
+
+    @Test
+    fun `widget structure conversion supports explicit host allocation and package-only archival components`() {
+        val structure = BackupDomainMapper.toBackupWidgetSlot(widget)
+        BackupDomainMapper.toDomainWidgetSlot(structure, hostWidgetId = 900) shouldBe widget.copy(appWidgetId = 900)
+        BackupDomainMapper.toDomainWidgetSlot(structure) shouldBe widget
+
+        val packageOnly = structure.copy(providerClassName = "", sourceAppWidgetId = null)
+        val restored = BackupDomainMapper.toDomainWidgetSlot(packageOnly, hostWidgetId = 5)
+        restored.providerComponent shouldBe "com.weather"
+        restored.appWidgetId shouldBe 5
+        BackupDomainMapper.toDomainWidgetSlot(packageOnly).appWidgetId shouldBe 0
+    }
+
+    @Test
+    fun `legacy v1 mapping keeps compatibility and moves actual active profile first on export`() {
+        val legacyProfiles = listOf(
+            BackupProfile("personal", "Personal", DisplayPosture.PHONE_PORTRAIT, listOf("a/b#PERSONAL")),
+            BackupProfile("work", "Work", DisplayPosture.FOLDABLE_COVER, listOf("c/d#PERSONAL")),
+        )
+        val source = preferences().copy(activeProfileId = "work", profiles = emptyList())
+        val exported = BackupDomainMapper.fromPreferences(source, createdAtEpochMs = 5L, profiles = legacyProfiles)
+
+        exported.profiles.map { it.id } shouldBe listOf("work", "personal")
         exported.createdAtEpochMs shouldBe 5L
-        exported.favorites shouldBe prefs.home.favoriteKeys
+        exported.hiddenApps shouldBe listOf("a.bloat/Main#PERSONAL", "z.hidden/Main#PERSONAL")
+        exported.notificationRules.showMinimalBadgesOnly shouldBe true
+        exported.wellbeingConfig.quietStartHour shouldBe 22
+
+        val defaultProfilesExport = BackupDomainMapper.fromPreferences(source, createdAtEpochMs = 6L)
+        defaultProfilesExport.profiles shouldBe emptyList()
+
+        val mappedBack = BackupDomainMapper.toPreferences(exported)
+        mappedBack.activeProfileId shouldBe "work"
+        mappedBack.activePosture shouldBe DisplayPosture.FOLDABLE_COVER
+        mappedBack.home.folders.single().widgetIds shouldBe emptyList()
+    }
+
+    @Test
+    fun `legacy v1 mapping falls back to defaults without profiles`() {
+        val legacy = MercuryBackupV1(
+            createdAtEpochMs = 1L,
+            favorites = emptyList(),
+            folders = emptyList(),
+            hiddenApps = emptyList(),
+            renamedApps = emptyMap(),
+            profiles = emptyList(),
+            notificationRules = BackupNotificationRules(60, false, emptyList(), emptyList()),
+            wellbeingConfig = BackupWellbeingConfig(false, 15, 0, emptyList()),
+            searchBangs = emptyList(),
+        )
+        val prefs = BackupDomainMapper.toPreferences(legacy)
+        prefs.activeProfileId shouldBe "default"
+        prefs.activePosture shouldBe DisplayPosture.PHONE_PORTRAIT
+        prefs.iconPack shouldBe IconPackPreference()
+        prefs.privateSpace shouldBe PrivateSpacePreference()
+    }
+
+    private infix fun Int.shouldBeLessThanInReport(other: Int) {
+        require(this >= 0 && this < other) { "Expected $this to be before $other" }
     }
 }

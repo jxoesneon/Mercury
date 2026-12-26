@@ -15,21 +15,36 @@ class SystemStateReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val runtime = (context.applicationContext as? MercuryApplication)?.runtime ?: return
+        // No heavy work runs synchronously here: catalog refreshes are handed to
+        // the runtime's debounced off-main pipeline (requestCatalogRefresh), and
+        // everything else is a cheap state poke. No goAsync needed — no blocking.
         when (intent.action) {
             Intent.ACTION_PACKAGE_ADDED,
             Intent.ACTION_PACKAGE_REMOVED,
             Intent.ACTION_PACKAGE_REPLACED,
             Intent.ACTION_PACKAGE_CHANGED,
+            -> {
+                // Package-scoped events invalidate the icon cache for that
+                // package (evictPackage contract, platform lane) in addition
+                // to the debounced catalog refresh.
+                val pkg = intent.data?.schemeSpecificPart.orEmpty()
+                if (pkg.isNotEmpty()) {
+                    runtime.evictIconCacheForPackage(pkg)
+                } else {
+                    runtime.requestCatalogRefresh()
+                }
+            }
+
             Intent.ACTION_LOCALE_CHANGED,
-            -> runtime.refreshCatalog()
+            -> runtime.requestCatalogRefresh()
 
             ACTION_PROFILE_AVAILABLE,
             ACTION_PROFILE_UNAVAILABLE,
             Intent.ACTION_MANAGED_PROFILE_AVAILABLE,
             Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE,
             -> {
-                runtime.profileController.refresh()
-                runtime.refreshCatalog()
+                runtime.profileController.refreshProfileStates()
+                runtime.requestCatalogRefresh()
             }
 
             // Inexact digest-flush alarm armed by MercuryRuntime's snapshot

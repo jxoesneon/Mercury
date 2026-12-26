@@ -2,6 +2,7 @@ package dev.mercury.launcher.platform.android
 
 import android.app.usage.UsageStatsManager
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import dev.mercury.launcher.domain.model.NotificationItem
@@ -12,11 +13,15 @@ import dev.mercury.launcher.domain.port.WidgetHostPort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.Instant
+import java.time.ZoneId
 
 class CrashGuardedWidgetHostAdapter(
     private val host: AppWidgetHost,
 ) : WidgetHostPort {
-    override fun allocateWidgetId(): Int = host.allocateAppWidgetId()
+    override fun allocateWidgetId(): Int = runCatching {
+        host.allocateAppWidgetId()
+    }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
 
     override fun deleteWidgetId(appWidgetId: Int) {
         runCatching { host.deleteAppWidgetId(appWidgetId) }
@@ -76,13 +81,25 @@ class AndroidUsageStatsAdapter(
     override suspend fun usageMinutesToday(packageName: String): Int {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return 0
         val now = clock.nowEpochMs()
-        val start = (now - 86_400_000L).coerceAtLeast(0L)
+        val start = startOfLocalDayEpochMs(now)
         val stats = runCatching {
             usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)
         }.getOrNull() ?: return 0
         val totalMs = stats.filter { it.packageName == packageName }.sumOf { it.totalTimeInForeground }
         return (totalMs / 60_000L).toInt()
     }
+
+    /** Local-calendar midnight for [epochMs] in the device's current zone. */
+    internal fun startOfLocalDayEpochMs(
+        epochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Long = Instant.ofEpochMilli(epochMs)
+        .atZone(zoneId)
+        .toLocalDate()
+        .atStartOfDay(zoneId)
+        .toInstant()
+        .toEpochMilli()
+        .coerceAtLeast(0L)
 
     override suspend fun totalLaunches(packageName: String): Int {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return 0

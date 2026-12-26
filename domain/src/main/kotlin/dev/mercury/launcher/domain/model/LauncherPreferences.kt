@@ -10,6 +10,7 @@ data class NotificationRulesPreference(
     val whitelistMode: Boolean = false,
     val whitelistedPackages: Set<String> = emptySet(),
     val mutedPackages: Set<String> = emptySet(),
+    val showMinimalBadgesOnly: Boolean = false,
 ) {
     init {
         require(digestIntervalMinutes in 15..1440) { "digestIntervalMinutes must be in 15..1440" }
@@ -25,10 +26,24 @@ data class WellbeingPreference(
     val gentleNudgeMinutes: Int = 15,
     val strictLaunchDelaySeconds: Int = 0,
     val strictPackages: Set<String> = emptySet(),
+    val quietStartHour: Int = 22,
+    val quietEndHour: Int = 7,
 ) {
     init {
         require(gentleNudgeMinutes in 1..480) { "gentleNudgeMinutes must be in 1..480" }
         require(strictLaunchDelaySeconds in 0..120) { "strictLaunchDelaySeconds must be in 0..120" }
+        require(quietStartHour in 0..23 && quietEndHour in 0..23) { "quiet hours must be in 0..23" }
+    }
+
+    /** Equal start/end hours mean quiet all day rather than a zero-length range. */
+    fun isQuietHour(hourOfDay: Int): Boolean {
+        require(hourOfDay in 0..23) { "hourOfDay must be in 0..23" }
+        if (quietStartHour == quietEndHour) return true
+        return if (quietStartHour < quietEndHour) {
+            hourOfDay in quietStartHour until quietEndHour
+        } else {
+            hourOfDay >= quietStartHour || hourOfDay < quietEndHour
+        }
     }
 }
 
@@ -111,6 +126,7 @@ data class LauncherPreferences(
     val activeProfileId: String = "default",
     val activePosture: DisplayPosture = DisplayPosture.PHONE_PORTRAIT,
     val privateSpace: PrivateSpacePreference = PrivateSpacePreference(),
+    val profiles: List<ContextProfileConfig> = emptyList(),
 ) {
     init {
         require(activeProfileId.isNotBlank()) { "activeProfileId must not be blank" }

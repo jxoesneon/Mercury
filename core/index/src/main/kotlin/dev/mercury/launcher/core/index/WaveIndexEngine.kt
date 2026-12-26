@@ -95,6 +95,10 @@ object WaveIndexEngine {
         }
 
         for (section in orderedSections) {
+            // A hand-built projection can contain an empty section even though
+            // HomeProjectionEngine never emits one. Dropping it keeps bucket
+            // invariants intact instead of crashing the home surface.
+            if (section.apps.isEmpty()) continue
             val kind =
                 if (section.key == NON_ALPHA_BUCKET_KEY) WaveBucketKind.NON_ALPHA else WaveBucketKind.LETTER
             buckets += WaveBucket(section.key, kind, rows.size, section.apps.size)

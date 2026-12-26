@@ -18,6 +18,10 @@ class LauncherPreferencesTest {
         prefs.activeProfileId shouldBe "default"
         prefs.activePosture shouldBe DisplayPosture.PHONE_PORTRAIT
         prefs.privateSpace.isLocked shouldBe false
+        prefs.notificationRules.showMinimalBadgesOnly shouldBe false
+        prefs.wellbeing.quietStartHour shouldBe 22
+        prefs.wellbeing.quietEndHour shouldBe 7
+        prefs.profiles shouldBe emptyList()
 
         shouldThrow<IllegalArgumentException> { prefs.copy(activeProfileId = " ") }
         shouldThrow<IllegalArgumentException> {
@@ -41,6 +45,18 @@ class LauncherPreferencesTest {
         shouldThrow<IllegalArgumentException> { WellbeingPreference(strictLaunchDelaySeconds = -1) }
         shouldThrow<IllegalArgumentException> { WellbeingPreference(strictLaunchDelaySeconds = 121) }
         WellbeingPreference(strictLaunchDelaySeconds = 0).strictLaunchDelaySeconds shouldBe 0
+        shouldThrow<IllegalArgumentException> { WellbeingPreference(quietStartHour = -1) }
+        shouldThrow<IllegalArgumentException> { WellbeingPreference(quietStartHour = 24) }
+        shouldThrow<IllegalArgumentException> { WellbeingPreference(quietEndHour = -1) }
+        shouldThrow<IllegalArgumentException> { WellbeingPreference(quietEndHour = 24) }
+
+        val overnight = WellbeingPreference(quietStartHour = 22, quietEndHour = 7)
+        overnight.isQuietHour(23) shouldBe true
+        overnight.isQuietHour(6) shouldBe true
+        overnight.isQuietHour(12) shouldBe false
+        val allDay = WellbeingPreference(quietStartHour = 8, quietEndHour = 8)
+        (0..23).forEach { allDay.isQuietHour(it) shouldBe true }
+        shouldThrow<IllegalArgumentException> { overnight.isQuietHour(24) }
     }
 
     @Test

@@ -92,6 +92,19 @@ class WaveIndexEngineTest {
     }
 
     @Test
+    fun `hand-built empty sections fail soft instead of violating bucket invariants`() {
+        val projection = HomeProjection(
+            favorites = emptyList(),
+            popupFolders = emptyList(),
+            allAppsSections = listOf(AppSection('A', emptyList())),
+            hiddenCount = 0,
+        )
+        val surface = WaveIndexEngine.build(projection)
+        surface.buckets shouldBe emptyList()
+        surface.rows shouldBe emptyList()
+    }
+
+    @Test
     fun `WaveBucket enforces invariants and computes end index`() {
         val bucket = WaveBucket('A', WaveBucketKind.LETTER, anchorRowIndex = 3, rowCount = 4)
         bucket.endRowIndexExclusive shouldBe 7

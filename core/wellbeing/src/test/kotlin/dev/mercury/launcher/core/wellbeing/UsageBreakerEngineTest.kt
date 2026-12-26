@@ -44,6 +44,9 @@ class UsageBreakerEngineTest {
         daytime.isQuietHour(10).shouldBeTrue()
         daytime.isQuietHour(18).shouldBeFalse()
 
+        val allDay = WellbeingPolicy(quietStartHour = 8, quietEndHour = 8)
+        (0..23).forEach { hour -> allDay.isQuietHour(hour).shouldBeTrue() }
+
         shouldThrow<IllegalArgumentException> { WellbeingPolicy(gentleNudgeMinutes = 0) }
         shouldThrow<IllegalArgumentException> { WellbeingPolicy(gentleNudgeMinutes = 481) }
         shouldThrow<IllegalArgumentException> { WellbeingPolicy(strictLaunchDelaySeconds = -1) }

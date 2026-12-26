@@ -341,6 +341,9 @@ class AppShortcutsSearchSource(
         info: ShortcutInfo,
         userSerial: Long,
     ): LocalSearchDocument? {
+        // Without the owning serial the launch cannot be routed back to the
+        // correct profile; omit the document instead of risking a personal-profile launch.
+        if (userSerial < 0) return null
         val shortLabel = runCatching { info.shortLabel?.toString() }.getOrNull()
         val longLabel = runCatching { info.longLabel?.toString() }.getOrNull()
         val title = shortLabel?.takeIf { it.isNotBlank() }
@@ -372,6 +375,9 @@ class AppShortcutsSearchSource(
     ): Boolean {
         if (doc.kind != LocalSearchKind.SHORTCUT) return false
         val target = decodeShortcutUri(doc.contentUri) ?: return false
+        // Legacy serial-less URIs necessarily target the wrong profile for any
+        // non-personal shortcut, so they are not launchable fail-closed.
+        if (target.userSerial < 0) return false
         val apps = launcherAppsProvider(context) ?: return false
         val handle = resolveHandle(context, target.userSerial) ?: return false
         return runCatching {
@@ -381,7 +387,7 @@ class AppShortcutsSearchSource(
     }
 
     private fun resolveHandle(context: Context, userSerial: Long): UserHandle? {
-        if (userSerial < 0) return Process.myUserHandle()
+        if (userSerial < 0) return null
         userHandleForSerialProvider(context, userSerial)?.let { return it }
         // Fallback for providers that cannot map serials directly: match the
         // serial against the visible profile handles.

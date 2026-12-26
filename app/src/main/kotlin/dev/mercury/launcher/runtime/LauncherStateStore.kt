@@ -1,18 +1,27 @@
 package dev.mercury.launcher.runtime
 
 import android.content.Context
-import dev.mercury.launcher.core.backup.BackupFolder
-import dev.mercury.launcher.core.backup.BackupNotificationRules
+import dev.mercury.launcher.core.backup.BackupDomainMapper
 import dev.mercury.launcher.core.backup.BackupProfile
-import dev.mercury.launcher.core.backup.BackupSearchBang
-import dev.mercury.launcher.core.backup.BackupWellbeingConfig
+import dev.mercury.launcher.core.backup.MercuryBackup
 import dev.mercury.launcher.core.backup.MercuryBackupV1
+import dev.mercury.launcher.core.backup.MercuryBackupV2
 import dev.mercury.launcher.core.notifications.NotificationTriageRules
 import dev.mercury.launcher.core.search.SearchBang
 import dev.mercury.launcher.core.wellbeing.WellbeingPolicy
+import dev.mercury.launcher.domain.model.ContextMode
+import dev.mercury.launcher.domain.model.ContextProfileConfig
 import dev.mercury.launcher.domain.model.DisplayPosture
 import dev.mercury.launcher.domain.model.Handedness
+import dev.mercury.launcher.domain.model.HomeConfiguration
+import dev.mercury.launcher.domain.model.IconOverridePreference
+import dev.mercury.launcher.domain.model.IconPackPreference
+import dev.mercury.launcher.domain.model.LauncherPreferences
+import dev.mercury.launcher.domain.model.NotificationRulesPreference
 import dev.mercury.launcher.domain.model.PopupFolder
+import dev.mercury.launcher.domain.model.PostureLayoutConfig
+import dev.mercury.launcher.domain.model.SearchBangPreference
+import dev.mercury.launcher.domain.model.WellbeingPreference
 import dev.mercury.launcher.domain.model.WidgetSlot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,8 +109,58 @@ class LauncherStateStore(context: Context) {
         prefs.edit().putString(KEY_FOLDERS, arr.toString()).apply()
     }
 
+    /**
+     * Inserts or updates [folder] in the RAW stored list, keyed by id:
+     * an existing folder keeps its position (the old filterNot+append moved
+     * every edited folder to the end, scrambling user-arranged order), and a
+     * new folder appends. Member keys are deduped after canonicalization so
+     * canonical/bare-package duplicates cannot double-count an app.
+     *
+     * Members are stored verbatim — never projected through the catalog — so
+     * apps that are temporarily unresolvable (locked private space, mid-update,
+     * uninstalled-then-reinstalled) survive edits to unrelated folder fields.
+     */
     fun upsertFolder(folder: PopupFolder) {
-        setFolders(_folders.value.filterNot { it.id == folder.id } + folder)
+        val normalized = folder.copy(appKeys = dedupeMemberKeys(folder.appKeys))
+        val current = _folders.value
+        val index = current.indexOfFirst { it.id == normalized.id }
+        setFolders(
+            if (index >= 0) {
+                current.toMutableList().apply { set(index, normalized) }
+            } else {
+                current + normalized
+            },
+        )
+    }
+
+    /**
+     * Member-key dedupe on insertion: keys may arrive as canonical ids
+     * (`pkg/activity#PROFILE`) or bare package/component forms from imported
+     * backups; exact duplicates collapse and blank keys drop. Canonicalization
+     * beyond trim+dedupe deliberately does NOT rewrite bare forms — resolution
+     * to canonical ids requires the live catalog, which the store must not
+     * depend on (same reason members survive while unresolvable).
+     */
+    private fun dedupeMemberKeys(keys: List<String>): List<String> =
+        keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /**
+     * Mutates the raw stored folder with [folderId] in place, preserving
+     * position and every member key the transform does not explicitly touch.
+     * Prefer this over read-modify-write of a UI-projected folder: projected
+     * folders drop unresolvable members, and writing them back would erase
+     * those members permanently.
+     */
+    fun updateFolder(folderId: String, transform: (PopupFolder) -> PopupFolder) {
+        val current = _folders.value
+        val index = current.indexOfFirst { it.id == folderId }
+        if (index < 0) return
+        val transformed = transform(current[index])
+        val updated = transformed.copy(
+            id = folderId,
+            appKeys = dedupeMemberKeys(transformed.appKeys),
+        )
+        setFolders(current.toMutableList().apply { set(index, updated) })
     }
 
     fun removeFolder(folderId: String) {
@@ -123,7 +182,9 @@ class LauncherStateStore(context: Context) {
                     .put("providerComponent", s.providerComponent)
                     .put("minWidthDp", s.minWidthDp)
                     .put("minHeightDp", s.minHeightDp)
-                    .put("pageIndex", s.pageIndex),
+                    .put("pageIndex", s.pageIndex)
+                    .put("columnSpan", s.columnSpan)
+                    .put("rowSpan", s.rowSpan),
             )
         }
         prefs.edit().putString(KEY_WIDGETS, arr.toString()).apply()
@@ -207,10 +268,17 @@ class LauncherStateStore(context: Context) {
     private val _searchBangs = MutableStateFlow(loadBangs())
     val searchBangs: StateFlow<List<SearchBang>> = _searchBangs.asStateFlow()
 
+    /**
+     * Store-boundary validation: bang templates launch through the browser, so
+     * only http/https templates are accepted — imported or hand-edited bangs
+     * carrying `file:`, `intent:`, `javascript:` or other schemes are dropped
+     * cleanly instead of becoming an arbitrary-scheme launch vector.
+     */
     fun setSearchBangs(bangs: List<SearchBang>) {
-        _searchBangs.value = bangs
+        val validated = bangs.filter { isAllowedBangTemplate(it.urlTemplate) }
+        _searchBangs.value = validated
         val arr = JSONArray()
-        bangs.forEach { b ->
+        validated.forEach { b ->
             arr.put(JSONObject().put("trigger", b.trigger).put("name", b.name).put("urlTemplate", b.urlTemplate))
         }
         prefs.edit().putString(KEY_BANGS, arr.toString()).apply()
@@ -311,6 +379,20 @@ class LauncherStateStore(context: Context) {
         prefs.edit().putBoolean(KEY_MONOCHROME_ICONS, enabled).apply()
     }
 
+    /** Packages exempted from monochrome restyling; no settings UI yet — backup round-trip only. */
+    private val _monochromeOptOuts = MutableStateFlow(loadIdList(KEY_MONO_OPTOUTS).toSet())
+    val monochromeOptOuts: StateFlow<Set<String>> = _monochromeOptOuts.asStateFlow()
+
+    fun setMonochromeOptOuts(packages: Set<String>) {
+        _monochromeOptOuts.value = packages.filter { it.isNotBlank() }.toSet()
+        persistIdList(KEY_MONO_OPTOUTS, _monochromeOptOuts.value.toList())
+    }
+
+    /** Whether the POST_NOTIFICATIONS runtime prompt has already been shown once. */
+    var wasPostNotificationsPrompted: Boolean
+        get() = prefs.getBoolean(KEY_POST_NOTIFS_PROMPTED, false)
+        set(value) = prefs.edit().putBoolean(KEY_POST_NOTIFS_PROMPTED, value).apply()
+
     /** pluginId -> pinned signing-certificate SHA-256 for enabled plugins. */
     private val _enabledPluginPins = MutableStateFlow(loadStringMap(KEY_PLUGIN_PINS))
     val enabledPluginPins: StateFlow<Map<String, String>> = _enabledPluginPins.asStateFlow()
@@ -322,74 +404,190 @@ class LauncherStateStore(context: Context) {
     // endregion
 
     // region Backup interop
-    fun applyBackup(backup: MercuryBackupV1) {
-        setHandedness(backup.handedness)
-        setFavorites(backup.favorites)
-        setFolders(
-            backup.folders.map {
-                PopupFolder(id = it.id, name = it.name, appKeys = it.appKeys, hideMembersFromAllApps = it.hideMembersFromAllApps)
-            },
-        )
-        setHiddenIds(backup.hiddenApps.toSet())
-        setRenames(backup.renamedApps)
-        setProfiles(backup.profiles)
+
+    /**
+     * Applies any supported backup schema. Both v1 and v2 are normalized to
+     * [LauncherPreferences] through [BackupDomainMapper] so this store keeps a
+     * single apply path; v2 additionally restores icon-pack, quiet-hour,
+     * widget-structure, and minimal-badge state that v1 cannot represent.
+     */
+    fun applyBackup(backup: MercuryBackup) {
+        val preferences = when (backup) {
+            is MercuryBackupV1 -> BackupDomainMapper.toPreferences(backup)
+            is MercuryBackupV2 -> BackupDomainMapper.toPreferences(backup)
+        }
+        applyPreferences(preferences)
+    }
+
+    private fun applyPreferences(preferences: LauncherPreferences) {
+        setHandedness(preferences.handedness)
+        setFavorites(preferences.home.favoriteKeys)
+        setFolders(preferences.home.folders)
+        setHiddenIds(preferences.home.hiddenAppKeys)
+        setRenames(preferences.home.renamedApps)
+        // Unconditional like favorites/folders/hidden/renames: a backup whose
+        // widget list is empty legitimately clears the current slots. Slots whose
+        // host id could not be resolved (foreign backups without sourceAppWidgetId
+        // materialize as id 0, which is never a real AppWidgetHost binding) are
+        // dropped rather than collapsing into one another on the id-0 key.
+        setWidgetSlots(preferences.home.widgetSlots.filter { it.appWidgetId > 0 })
         setTriageRules(
             runCatching {
                 NotificationTriageRules(
-                    digestIntervalMinutes = backup.notificationRules.digestIntervalMinutes,
-                    whitelistMode = backup.notificationRules.whitelistMode,
-                    whitelistedPackages = backup.notificationRules.whitelistedPackages.toSet(),
-                    mutedPackages = backup.notificationRules.mutedPackages.toSet(),
+                    digestIntervalMinutes = preferences.notificationRules.digestIntervalMinutes,
+                    whitelistMode = preferences.notificationRules.whitelistMode,
+                    whitelistedPackages = preferences.notificationRules.whitelistedPackages,
+                    mutedPackages = preferences.notificationRules.mutedPackages,
+                    showMinimalBadgesOnly = preferences.notificationRules.showMinimalBadgesOnly,
                 )
             }.getOrDefault(NotificationTriageRules()),
         )
         setWellbeingPolicy(
             runCatching {
                 WellbeingPolicy(
-                    enabled = backup.wellbeingConfig.enabled,
-                    gentleNudgeMinutes = backup.wellbeingConfig.gentleNudgeMinutes,
-                    strictLaunchDelaySeconds = backup.wellbeingConfig.strictLaunchDelaySeconds,
-                    strictPackages = backup.wellbeingConfig.strictPackages.toSet(),
+                    enabled = preferences.wellbeing.enabled,
+                    gentleNudgeMinutes = preferences.wellbeing.gentleNudgeMinutes,
+                    strictLaunchDelaySeconds = preferences.wellbeing.strictLaunchDelaySeconds,
+                    strictPackages = preferences.wellbeing.strictPackages,
+                    quietStartHour = preferences.wellbeing.quietStartHour,
+                    quietEndHour = preferences.wellbeing.quietEndHour,
                 )
             }.getOrDefault(WellbeingPolicy()),
         )
         setSearchBangs(
-            backup.searchBangs.mapNotNull { b ->
+            preferences.searchBangs.mapNotNull { b ->
                 runCatching { SearchBang(trigger = b.trigger, name = b.name, urlTemplate = b.urlTemplate) }.getOrNull()
             },
         )
-        val firstProfile = backup.profiles.firstOrNull()?.id
-        if (firstProfile != null) setActiveProfileId(firstProfile)
+        applyIconPackPreferences(preferences.iconPack)
+        applyImportedProfiles(preferences)
     }
 
-    fun toBackup(nowEpochMs: Long = System.currentTimeMillis()): MercuryBackupV1 {
+    /**
+     * The store's icon-override value format is "packPackage:drawableName" (or a
+     * bare drawable name from hand-edited legacy state); the preference model
+     * splits the two fields, so conversion happens at this boundary.
+     */
+    private fun applyIconPackPreferences(iconPack: IconPackPreference) {
+        setActiveIconPack(iconPack.activePackPackage)
+        setMonochromeIcons(iconPack.monochromeEnabled)
+        setMonochromeOptOuts(iconPack.monochromeOptOutPackages)
+        setIconOverrides(
+            iconPack.perAppOverrides.mapValues { (_, override) ->
+                "${override.packPackage}:${override.drawableName}"
+            },
+        )
+    }
+
+    /**
+     * Mercury's runtime model is the flat per-posture row ([BackupProfile])
+     * expanded uniformly across postures by ProfileStateController, so imported
+     * profiles collapse to that representation: favorites come from the active
+     * posture's layout (or the first layout) and the row posture is the layout
+     * posture. Mercury-authored backups always carry uniform layouts, making
+     * this collapse lossless for round-trips of Mercury's own state.
+     */
+    private fun applyImportedProfiles(preferences: LauncherPreferences) {
+        if (preferences.profiles.isEmpty()) {
+            setProfiles(emptyList())
+            // The active id must not dangle onto a profile the import just wiped.
+            setActiveProfileId(null)
+            return
+        }
+        val rows = preferences.profiles.mapNotNull { config ->
+            val layout = config.postureLayouts[preferences.activePosture]
+                ?: config.postureLayouts.values.firstOrNull()
+                ?: return@mapNotNull null
+            BackupProfile(
+                id = config.id,
+                name = config.name,
+                posture = layout.posture,
+                favoriteKeys = layout.favoriteKeys,
+            )
+        }
+        setProfiles(rows)
+        val activeId = preferences.activeProfileId.takeIf { id -> rows.any { it.id == id } }
+            ?: _activeProfileId.value?.takeIf { id -> rows.any { it.id == id } }
+            ?: rows.firstOrNull()?.id
+        setActiveProfileId(activeId)
+    }
+
+    /** Snapshots the full persisted state as domain preferences for export. */
+    fun snapshotPreferences(): LauncherPreferences {
         val rules = _triageRules.value
         val policy = _wellbeingPolicy.value
-        return MercuryBackupV1(
-            createdAtEpochMs = nowEpochMs,
+        return LauncherPreferences(
             handedness = _handedness.value,
-            favorites = _favorites.value,
-            folders = _folders.value.map {
-                BackupFolder(id = it.id, name = it.name, appKeys = it.appKeys, hideMembersFromAllApps = it.hideMembersFromAllApps)
-            },
-            hiddenApps = _hiddenIds.value.toList(),
-            renamedApps = _renames.value,
-            profiles = _profiles.value,
-            notificationRules = BackupNotificationRules(
+            home = HomeConfiguration(
+                favoriteKeys = _favorites.value,
+                folders = _folders.value,
+                hiddenAppKeys = _hiddenIds.value,
+                renamedApps = _renames.value,
+                widgetSlots = _widgetSlots.value,
+            ),
+            notificationRules = NotificationRulesPreference(
                 digestIntervalMinutes = rules.digestIntervalMinutes,
                 whitelistMode = rules.whitelistMode,
-                whitelistedPackages = rules.whitelistedPackages.toList(),
-                mutedPackages = rules.mutedPackages.toList(),
+                whitelistedPackages = rules.whitelistedPackages,
+                mutedPackages = rules.mutedPackages,
+                showMinimalBadgesOnly = rules.showMinimalBadgesOnly,
             ),
-            wellbeingConfig = BackupWellbeingConfig(
+            wellbeing = WellbeingPreference(
                 enabled = policy.enabled,
                 gentleNudgeMinutes = policy.gentleNudgeMinutes,
                 strictLaunchDelaySeconds = policy.strictLaunchDelaySeconds,
-                strictPackages = policy.strictPackages.toList(),
+                strictPackages = policy.strictPackages,
+                quietStartHour = policy.quietStartHour,
+                quietEndHour = policy.quietEndHour,
             ),
-            searchBangs = _searchBangs.value.map { BackupSearchBang(it.trigger, it.name, it.urlTemplate) },
+            searchBangs = _searchBangs.value.map { SearchBangPreference(it.trigger, it.name, it.urlTemplate) },
+            iconPack = IconPackPreference(
+                activePackPackage = _activeIconPack.value,
+                perAppOverrides = _iconOverrides.value.mapNotNull { (key, spec) ->
+                    val parts = spec.split(':', limit = 2)
+                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                        key to IconOverridePreference(parts[0], parts[1])
+                    } else {
+                        null
+                    }
+                }.toMap(),
+                monochromeEnabled = _monochromeIcons.value,
+                monochromeOptOutPackages = _monochromeOptOuts.value,
+            ),
+            activeProfileId = _activeProfileId.value ?: _profiles.value.firstOrNull()?.id ?: "default",
+            activePosture = DisplayPosture.PHONE_PORTRAIT,
+            profiles = _profiles.value.mapNotNull { it.toContextProfileConfig() },
         )
     }
+
+    /**
+     * Exports the full state as a schema-v2 backup. The flat stored rows are
+     * expanded uniformly across postures — exactly how the runtime consumes
+     * them — so the export is a faithful representation of runtime behavior.
+     */
+    fun toBackup(nowEpochMs: Long = System.currentTimeMillis()): MercuryBackupV2 =
+        BackupDomainMapper.fromPreferencesV2(snapshotPreferences(), nowEpochMs)
+
+    private fun BackupProfile.toContextProfileConfig(): ContextProfileConfig? =
+        runCatching {
+            ContextProfileConfig(
+                id = id,
+                name = name,
+                mode = ContextMode.DEFAULT,
+                postureLayouts = DisplayPosture.entries.associateWith { p ->
+                    PostureLayoutConfig(
+                        posture = p,
+                        favoriteKeys = favoriteKeys,
+                        columnCount = when (p) {
+                            DisplayPosture.FOLDABLE_INNER, DisplayPosture.DESKTOP_CONNECTED -> 2
+                            DisplayPosture.PHONE_PORTRAIT, DisplayPosture.FOLDABLE_COVER -> 1
+                        },
+                        handedness = _handedness.value,
+                        widgetSlots = emptyList(),
+                    )
+                },
+            )
+        }.getOrNull()
     // endregion
 
     // region loaders
@@ -448,6 +646,8 @@ class LauncherStateStore(context: Context) {
                         minWidthDp = o.getInt("minWidthDp").coerceAtLeast(1),
                         minHeightDp = o.getInt("minHeightDp").coerceAtLeast(1),
                         pageIndex = o.optInt("pageIndex", 0).coerceAtLeast(0),
+                        columnSpan = o.optInt("columnSpan", 1).coerceAtLeast(1),
+                        rowSpan = o.optInt("rowSpan", 1).coerceAtLeast(1),
                     )
                 }.getOrNull()
             }
@@ -496,7 +696,7 @@ class LauncherStateStore(context: Context) {
                         urlTemplate = o.getString("urlTemplate"),
                     )
                 }.getOrNull()
-            }
+            }.filter { isAllowedBangTemplate(it.urlTemplate) }
         }.getOrDefault(emptyList())
     }
 
@@ -565,6 +765,17 @@ class LauncherStateStore(context: Context) {
 
     companion object {
         const val PREFS_NAME = "mercury_launcher_state"
+
+        /**
+         * Bang urlTemplate scheme gate: only http/https templates may be stored.
+         * Bangs launch as browser intents, so exotic schemes (`file:`,
+         * `javascript:`, `intent:`, `content:`) are an injection vector when a
+         * backup is imported from an untrusted source.
+         */
+        fun isAllowedBangTemplate(urlTemplate: String): Boolean {
+            val trimmed = urlTemplate.trim().lowercase()
+            return trimmed.startsWith("http://") || trimmed.startsWith("https://")
+        }
         private const val KEY_FAVORITES = "favorites"
         private const val KEY_HIDDEN = "hidden_apps"
         private const val KEY_RENAMES = "renamed_apps"
@@ -580,6 +791,8 @@ class LauncherStateStore(context: Context) {
         private const val KEY_ICON_PACK = "active_icon_pack"
         private const val KEY_ICON_OVERRIDES = "icon_overrides"
         private const val KEY_MONOCHROME_ICONS = "monochrome_icons"
+        private const val KEY_POST_NOTIFS_PROMPTED = "post_notifs_prompted"
+        private const val KEY_MONO_OPTOUTS = "monochrome_optouts"
         private const val KEY_PLUGIN_PINS = "enabled_plugin_pins"
         private const val KEY_LAUNCH_METADATA = "show_launch_metadata"
         private const val KEY_CURRENCY_RATES = "currency_rates_per_usd"

@@ -2,7 +2,9 @@ package dev.mercury.launcher.runtime
 
 import dev.mercury.launcher.core.backup.LauncherMigrationImporter
 import dev.mercury.launcher.core.backup.MercuryBackupCodec
+import dev.mercury.launcher.core.backup.MercuryBackup
 import dev.mercury.launcher.core.backup.MercuryBackupV1
+import dev.mercury.launcher.core.backup.MercuryBackupV2
 
 /**
  * Import/export plumbing for Mercury backup files (@MER-BKP-01). Accepts:
@@ -14,7 +16,7 @@ import dev.mercury.launcher.core.backup.MercuryBackupV1
  */
 object BackupIo {
 
-    fun decodeBackup(bytes: ByteArray, displayName: String?, nowEpochMs: Long): MercuryBackupV1 {
+    fun decodeBackup(bytes: ByteArray, displayName: String?, nowEpochMs: Long): MercuryBackup {
         val text = runCatching { bytes.toString(Charsets.UTF_8) }.getOrNull()
         val lower = displayName?.lowercase().orEmpty()
 
@@ -30,8 +32,15 @@ object BackupIo {
                     ?.let { return it }
             }
 
-            // 3) Mercury JSON payload.
-            runCatching { MercuryBackupCodec.decodeJson(text) }.getOrNull()?.let { return it }
+            // 3) Mercury JSON payload — same payload gate as the migration formats:
+            // a structurally-valid-but-empty foreign JSON document must not decode
+            // to an empty backup that applyBackup would use to wipe launcher state.
+            // (Mercury's own export writes the ZIP container decoded in step 1,
+            // which is not gated, so genuine empty-state Mercury backups still
+            // round-trip through the zip path.)
+            runCatching { MercuryBackupCodec.decodeJson(text) }.getOrNull()
+                ?.takeIf(::hasMigrationPayload)
+                ?.let { return it }
             // 4) Nova JSON payload — same payload gate as .nlb, so arbitrary JSON
             // can't wipe favorites/folders via an empty decode.
             runCatching { LauncherMigrationImporter.importNovaJson(text, nowEpochMs) }
@@ -52,11 +61,21 @@ object BackupIo {
         throw IllegalArgumentException("Unrecognized backup file format")
     }
 
-    private fun hasMigrationPayload(backup: MercuryBackupV1): Boolean =
-        backup.favorites.isNotEmpty() ||
+    private fun hasMigrationPayload(backup: MercuryBackup): Boolean = when (backup) {
+        is MercuryBackupV1 -> backup.favorites.isNotEmpty() ||
             backup.folders.isNotEmpty() ||
             backup.hiddenApps.isNotEmpty() ||
             backup.renamedApps.isNotEmpty()
+        is MercuryBackupV2 -> backup.favorites.isNotEmpty() ||
+            backup.folders.isNotEmpty() ||
+            backup.hiddenApps.isNotEmpty() ||
+            backup.renamedApps.isNotEmpty() ||
+            backup.widgetSlots.isNotEmpty() ||
+            backup.profiles.isNotEmpty() ||
+            backup.searchBangs.isNotEmpty() ||
+            backup.iconPack.activePackPackage != null ||
+            backup.iconPack.perAppOverrides.isNotEmpty()
+    }
 
-    fun encodeBackup(backup: MercuryBackupV1): ByteArray = MercuryBackupCodec.encodeZip(backup)
+    fun encodeBackup(backup: MercuryBackupV2): ByteArray = MercuryBackupCodec.encodeZip(backup)
 }

@@ -12,6 +12,8 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -60,6 +63,9 @@ class ProfileScanner(
     private val quietModeProbe: (UserHandle) -> Boolean = { handle ->
         runCatching { context.getSystemService(UserManager::class.java)?.isQuietModeEnabled(handle) }
             .getOrNull() ?: false
+    },
+    private val unlockedProbe: (UserHandle) -> Boolean = { handle ->
+        context.getSystemService(UserManager::class.java)?.isUserUnlocked(handle) ?: false
     },
 ) {
     private val userManager: UserManager?
@@ -154,8 +160,8 @@ class ProfileScanner(
     }.getOrNull() ?: false
 
     fun isUnlocked(handle: UserHandle): Boolean = runCatching {
-        userManager?.isUserUnlocked(handle)
-    }.getOrNull() ?: true
+        unlockedProbe(handle)
+    }.getOrDefault(false)
 
     fun isRunning(handle: UserHandle): Boolean = runCatching {
         userManager?.isUserRunning(handle)
@@ -225,6 +231,10 @@ class LauncherAppsCatalogAdapter(
     includeQuietProfileApps: Boolean = true,
     private val appLabelOverrides: Map<String, String> = emptyMap(),
     private val scanner: ProfileScanner = ProfileScanner(context),
+    /** Coalescing delay for LauncherApps callback-driven refreshes. */
+    private val refreshDebounceMs: Long = DEFAULT_REFRESH_DEBOUNCE_MS,
+    /** Test hook that schedules one coalesced refresh action. */
+    private val refreshScheduler: ((() -> Unit) -> Unit)? = null,
 ) : AppCatalogPort {
     private val launcherApps: LauncherApps?
         get() = context.getSystemService(LauncherApps::class.java)
@@ -239,6 +249,11 @@ class LauncherAppsCatalogAdapter(
     private var callback: LauncherApps.Callback? = null
 
     private val handleBySerial = ConcurrentHashMap<Long, UserHandle>()
+
+    /** Coalesces rapid LauncherApps callback bursts into one trailing refresh. */
+    private val refreshRequested = AtomicBoolean(false)
+    private val refreshScheduled = AtomicBoolean(false)
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     /** Enumerates descriptors for every profile the launcher can reach. */
     fun profileDescriptors(): List<ProfileDescriptor> {
@@ -258,24 +273,30 @@ class LauncherAppsCatalogAdapter(
     fun refreshCatalog(): List<AppEntry> {
         val descriptors = profileDescriptors()
         val entries = ArrayList<AppEntry>()
+        val archivedByPackage = HashMap<String, Boolean>()
         for (profile in descriptors) {
+            // ProfileType has no serial-qualified unknown value, so type-unknown
+            // secondary profiles cannot be represented without key collisions.
+            // Fail closed by omitting them rather than stamping distinct users as WORK.
+            if (!profile.isSelf && !profile.typeKnown) continue
             if (profile.type == ProfileType.PRIVATE && !includePrivateProfileApps) continue
-            if (profile.isQuietMode) {
-                if (profile.type == ProfileType.PRIVATE) continue
-                if (!profile.isSelf && !profile.typeKnown) continue
-            }
+            if (profile.isQuietMode && profile.type == ProfileType.PRIVATE) continue
             val infos = runCatching {
                 launcherApps?.getActivityList(null, profile.handle)
             }.getOrNull().orEmpty()
             for (info in infos) {
-                toEntry(info, profile)?.let(entries::add)
+                toEntry(info, profile, archivedByPackage)?.let(entries::add)
             }
         }
         _apps.value = entries
         return entries
     }
 
-    private fun toEntry(info: LauncherActivityInfo, profile: ProfileDescriptor): AppEntry? {
+    private fun toEntry(
+        info: LauncherActivityInfo,
+        profile: ProfileDescriptor,
+        archivedByPackage: MutableMap<String, Boolean>,
+    ): AppEntry? {
         val component = runCatching { info.componentName }.getOrNull() ?: return null
         val label = runCatching { info.label?.toString() }.getOrNull()
             ?.takeIf { it.isNotBlank() }
@@ -288,7 +309,9 @@ class LauncherAppsCatalogAdapter(
             key = key,
             label = label,
             customLabel = appLabelOverrides[canonical],
-            isArchived = isArchived(component.packageName),
+            isArchived = archivedByPackage.getOrPut(component.packageName) {
+                isArchived(component.packageName)
+            },
             isSystemApp = isSystem,
         )
     }
@@ -332,23 +355,27 @@ class LauncherAppsCatalogAdapter(
      */
     override suspend fun launchApp(key: AppKey): Boolean {
         val component = ComponentName(key.packageName, key.activityName)
-        val handle = resolveHandleFor(key.profileType)
-        if (handle != null) {
+        val handle = resolveHandleFor(key.profileType) ?: return false
+        val apps = launcherApps
+        if (apps != null) {
             val launched = runCatching {
-                launcherApps?.startMainActivity(component, handle, null, null)
-            }.isSuccess
-            if (launched) return true
-        }
-        if (key.profileType == ProfileType.PERSONAL || handle == null) {
-            val launchIntent = context.packageManager
-                .getLaunchIntentForPackage(key.packageName) ?: return false
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return runCatching {
-                context.startActivity(launchIntent)
+                apps.startMainActivity(component, handle, null, null)
                 true
             }.getOrDefault(false)
+            if (launched) return true
         }
-        return false
+
+        // Only the personal profile may use the classic startActivity fallback.
+        // A WORK/PRIVATE/CLONE launch has no safe cross-profile fallback.
+        if (key.profileType != ProfileType.PERSONAL) return false
+        val launchIntent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(component)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(launchIntent)
+            true
+        }.getOrDefault(false)
     }
 
     /**
@@ -361,10 +388,9 @@ class LauncherAppsCatalogAdapter(
 
     private fun resolveHandleFor(type: ProfileType): UserHandle? {
         if (type == ProfileType.PERSONAL) return Process.myUserHandle()
-        if (handleBySerial.isEmpty()) profileDescriptors()
-        return handleBySerial.entries
-            .firstOrNull { scanner.classify(it.value) == type }
-            ?.value
+        return scanner.profiles()
+            .firstOrNull { it.typeKnown && it.type == type }
+            ?.handle
     }
 
     override suspend fun isDefaultLauncher(): Boolean {
@@ -455,6 +481,29 @@ class LauncherAppsCatalogAdapter(
             }
         } ?: false
 
+    /** Schedules a trailing catalog refresh, coalescing bursts of callbacks. */
+    private fun scheduleCoalescedRefresh() {
+        refreshRequested.set(true)
+        if (!refreshScheduled.compareAndSet(false, true)) return
+        val action: () -> Unit = {
+            // A burst that arrives while this refresh runs sets refreshRequested
+            // again; after this pass completes it earns one trailing refresh.
+            refreshRequested.set(false)
+            runCatching { refreshCatalog() }
+            refreshScheduled.set(false)
+            if (refreshRequested.get()) scheduleCoalescedRefresh()
+        }
+        val scheduler = refreshScheduler
+        if (scheduler != null) {
+            runCatching { scheduler(action) }.onFailure {
+                refreshScheduled.set(false)
+                refreshRequested.set(false)
+            }
+        } else {
+            mainHandler.postDelayed(action, refreshDebounceMs.coerceAtLeast(0L))
+        }
+    }
+
     /** Starts listening for package/profile mutations; emits on [catalogRevision]. */
     fun registerCatalogCallback(): Boolean {
         if (callback != null) return true
@@ -471,7 +520,7 @@ class LauncherAppsCatalogAdapter(
 
             private fun bump() {
                 _catalogRevision.value = _catalogRevision.value + 1
-                refreshCatalog()
+                scheduleCoalescedRefresh()
             }
         }
         return runCatching {
@@ -493,5 +542,7 @@ class LauncherAppsCatalogAdapter(
         /** Private broadcast action carrying EXTRA_UNARCHIVE_STATUS back to us. */
         const val UNARCHIVE_STATUS_ACTION =
             "dev.mercury.launcher.platform.android.UNARCHIVE_STATUS"
+        /** Batch window for LauncherApps callback-driven catalog refreshes. */
+        const val DEFAULT_REFRESH_DEBOUNCE_MS = 150L
     }
 }

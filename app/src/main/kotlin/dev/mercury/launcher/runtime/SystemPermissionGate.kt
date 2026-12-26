@@ -41,8 +41,47 @@ object SystemPermissionGate {
                 context.contentResolver,
                 "enabled_notification_listeners",
             ) ?: return false
-            enabled.contains(context.packageName)
+            val listener = android.content.ComponentName(
+                context,
+                dev.mercury.launcher.MercuryNotificationListenerService::class.java,
+            )
+            flattenedListContainsComponent(enabled, listener)
         }.getOrDefault(false)
+    }
+
+    /**
+     * Whether [serviceClass] of this app appears in the colon-separated
+     * `enabled_accessibility_services` flattened-component list.
+     */
+    fun isAccessibilityServiceEnabled(context: Context, serviceClass: Class<*>): Boolean {
+        return runCatching {
+            val enabled = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            ) ?: return false
+            flattenedListContainsComponent(
+                enabled,
+                android.content.ComponentName(context, serviceClass),
+            )
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Exact component membership test for a colon-separated flattened
+     * component list (`pkg/class:pkg2/class2:...`). Substring matching is
+     * wrong both ways: a foreign package whose name merely CONTAINS this
+     * package as a substring false-positives, and short-vs-long flattening
+     * differences false-negative. Splits on ':' and compares both the long
+     * (`pkg/pkg.Class`) and short (`pkg/.Class`) flattened forms of the full
+     * component.
+     */
+    fun flattenedListContainsComponent(flattened: String, component: android.content.ComponentName): Boolean {
+        if (flattened.isBlank()) return false
+        val long = component.flattenToString()
+        val short = component.flattenToShortString()
+        return flattened.split(':').any { entry ->
+            entry == long || entry == short
+        }
     }
 
     fun usageAccessSettingsIntent(): Intent =

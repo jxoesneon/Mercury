@@ -87,12 +87,51 @@ data class WidgetSlot(
     val minWidthDp: Int,
     val minHeightDp: Int,
     val pageIndex: Int = 0,
+    val columnSpan: Int = 1,
+    val rowSpan: Int = 1,
 ) {
     init {
         require(appWidgetId >= 0) { "appWidgetId must be non-negative" }
         require(providerComponent.isNotBlank()) { "providerComponent must not be blank" }
         require(minWidthDp > 0 && minHeightDp > 0) { "widget dimensions must be positive" }
         require(pageIndex >= 0) { "pageIndex must be non-negative" }
+        require(columnSpan > 0 && rowSpan > 0) { "widget spans must be positive" }
+    }
+}
+
+enum class ContextMode {
+    DEFAULT,
+    WORK,
+    FOCUS,
+    SLEEP,
+    TRAVEL,
+}
+
+/** Layout for one display posture inside a context profile. */
+data class PostureLayoutConfig(
+    val posture: DisplayPosture,
+    val favoriteKeys: List<String>,
+    val columnCount: Int = 1,
+    val handedness: Handedness = Handedness.RIGHT,
+    val widgetSlots: List<WidgetSlot> = emptyList(),
+) {
+    init {
+        require(columnCount in 1..4) { "columnCount must be in 1..4" }
+    }
+}
+
+/** Complete switchable context profile, including every posture-specific layout. */
+data class ContextProfileConfig(
+    val id: String,
+    val name: String,
+    val mode: ContextMode,
+    val postureLayouts: Map<DisplayPosture, PostureLayoutConfig>,
+    val triggerTag: String? = null,
+) {
+    init {
+        require(id.isNotBlank()) { "profile id must not be blank" }
+        require(name.isNotBlank()) { "profile name must not be blank" }
+        require(postureLayouts.isNotEmpty()) { "postureLayouts must not be empty" }
     }
 }
 

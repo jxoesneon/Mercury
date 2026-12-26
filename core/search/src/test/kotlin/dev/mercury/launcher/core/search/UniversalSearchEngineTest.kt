@@ -26,6 +26,7 @@ class UniversalSearchEngineTest {
         UniversalSearchEngine.scoreText("maps", "Maps") shouldBe 1000
         UniversalSearchEngine.scoreText("map", "Maps") shouldBeGreaterThan 800
         UniversalSearchEngine.scoreText("gm", "Google Maps") shouldBe 700
+        UniversalSearchEngine.scoreText("ap", "Google Maps") shouldBe 650
         UniversalSearchEngine.scoreText("6277", "Maps") shouldBe 620
         UniversalSearchEngine.scoreText("mps", "Maps") shouldBeGreaterThan 100
         UniversalSearchEngine.scoreText("xyz", "Maps") shouldBe 0
@@ -44,6 +45,31 @@ class UniversalSearchEngineTest {
             fuzzy shouldBeGreaterThan none
             none shouldBe 0
         }
+    }
+
+    @Test
+    fun `ranking tiers keep exact prefix acronym substring T9 fuzzy ordering`() {
+        val exact = UniversalSearchEngine.scoreText("alpha", "Alpha")
+        val prefix = UniversalSearchEngine.scoreText("alp", "Alpha")
+        val acronym = UniversalSearchEngine.scoreText("gm", "Google Maps")
+        val substring = UniversalSearchEngine.scoreText("ap", "Google Maps")
+        val t9 = UniversalSearchEngine.scoreText("6277", "Maps")
+        val fuzzy = UniversalSearchEngine.scoreText("gms", "Google Maps")
+
+        exact shouldBeGreaterThan prefix
+        prefix shouldBeGreaterThan acronym
+        acronym shouldBeGreaterThan substring
+        substring shouldBeGreaterThan t9
+        t9 shouldBeGreaterThan fuzzy
+    }
+
+    @Test
+    fun `search ranks contiguous substring ahead of scattered fuzzy matches`() {
+        val contiguous = SearchDocument("substring", "Google Maps", kind = SearchDocumentKind.APP)
+        val scattered = SearchDocument("fuzzy", "Mellow Aardvark Flip", kind = SearchDocumentKind.APP)
+        val hits = UniversalSearchEngine.search("map", listOf(scattered, contiguous))
+        hits.map { it.document.id }.first() shouldBe "substring"
+        hits.map { it.document.id } shouldContainExactly listOf("substring", "fuzzy")
     }
 
     @Test

@@ -31,7 +31,9 @@
     <string name="popup_shortcuts_loading">Loading\u2026</string>
     <string name="popup_shortcuts_need_home">Shortcut suggestions are available when Mercury is your home app</string>
     <string name="popup_app_info">App info</string>
+    <string name="launch_failed">No app on this device handles that action</string>
     <string name="shortcut_open_failed">Couldn\'t open that shortcut</string>
+    <string name="notification_reply_failed">Couldn\'t send that reply</string>
     <string name="settings_title">Mercury settings</string>
     <string name="settings_section_permissions">Permissions</string>
     <string name="settings_perm_notifications">Notification listener access</string>

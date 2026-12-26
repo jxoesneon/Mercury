@@ -7,7 +7,9 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import dev.mercury.launcher.domain.model.NotificationItem
 import dev.mercury.launcher.domain.model.NotificationPriority
+import dev.mercury.launcher.domain.model.ProfileType
 import dev.mercury.launcher.platform.android.NotificationBridgeRegistry
+import dev.mercury.launcher.platform.android.ProfileScanner
 import dev.mercury.launcher.runtime.NotificationBridge
 import dev.mercury.launcher.platform.android.NotificationBridge as PlatformNotificationBridge
 
@@ -32,6 +34,24 @@ class MercuryNotificationListenerService : NotificationListenerService() {
     private val platformBridge: PlatformNotificationBridge?
         get() = (application as? MercuryApplication)?.runtime?.platformNotificationBridge
 
+    /**
+     * Resolves sbn users against the profile classifier so previews/badges are
+     * keyed per profile. Lazily constructed: the service context is not ready
+     * at field-initialization time on some OEM builds.
+     */
+    private val profileScanner: ProfileScanner by lazy { ProfileScanner(this) }
+
+    /**
+     * Profile the sbn's user belongs to. Fail-safe: PERSONAL only when the user
+     * type is unresolvable — resolved non-self profiles are never folded into
+     * PERSONAL, so cross-profile content never mixes.
+     */
+    private fun StatusBarNotification.profileTypeOf(): ProfileType {
+        val user = runCatching { this.user }.getOrNull() ?: return ProfileType.PERSONAL
+        return runCatching { profileScanner.classifyOrNull(user) }.getOrNull()
+            ?: ProfileType.PERSONAL
+    }
+
     override fun onListenerConnected() {
         runCatching { NotificationBridgeRegistry.registerListener(this) }
         platformBridge?.let { live ->
@@ -39,14 +59,22 @@ class MercuryNotificationListenerService : NotificationListenerService() {
             runCatching { live.replaceAll(activeNotifications?.toList().orEmpty()) }
         }
         val items = runCatching {
-            activeNotifications.orEmpty().mapNotNull { it.toNotificationItem() }
+            activeNotifications.orEmpty().mapNotNull { sbn ->
+                sbn.toNotificationItem()?.let { it to sbn.profileTypeOf() }
+            }
         }.getOrDefault(emptyList())
-        bridge?.onPostedAll(items)
+        bridge?.onPostedAllWithProfiles(items)
+        // While the listener was unbound the system could dismiss notifications
+        // without notifying us; drop every runtime copy the live set no longer
+        // carries so ghost badges/previews cannot outlive their notification.
+        bridge?.reconcile(items.mapTo(HashSet()) { it.first.id })
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         runCatching { platformBridge?.onNotificationPosted(sbn) }
-        sbn?.toNotificationItem()?.let { bridge?.onPosted(it) }
+        sbn?.let { notification ->
+            notification.toNotificationItem()?.let { bridge?.onPosted(it, notification.profileTypeOf()) }
+        }
     }
 
     override fun onNotificationPosted(
@@ -64,7 +92,10 @@ class MercuryNotificationListenerService : NotificationListenerService() {
             if (rankingMap?.getRanking(key, ranking) == true) ranking.importance else null
         }.getOrNull()
         runCatching { platformBridge?.onNotificationPosted(sbn) }
-        sbn?.toNotificationItem(channelImportance)?.let { bridge?.onPosted(it) }
+        sbn?.let { notification ->
+            notification.toNotificationItem(channelImportance)
+                ?.let { bridge?.onPosted(it, notification.profileTypeOf()) }
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {

@@ -31,6 +31,25 @@ object HomeListOps {
     }
 
     /**
+     * Profile-aware variant keyed `packageName#PROFILETYPE`: a count only fans
+     * out to activities of the same package AND profile, so a personal
+     * notification never badges the work copy of the same app.
+     */
+    fun badgeCountsByCanonicalIdPerProfile(
+        countsByProfileKey: Map<String, Int>,
+        entries: List<AppEntry>,
+    ): Map<String, Int> {
+        if (countsByProfileKey.isEmpty()) return emptyMap()
+        return buildMap {
+            for (entry in entries) {
+                val profileKey = entry.key.packageName + "#" + entry.key.profileType.name
+                val count = countsByProfileKey[profileKey] ?: continue
+                put(entry.key.toCanonicalId(), count)
+            }
+        }
+    }
+
+    /**
      * Moves the favorite at projected index [fromIndex] to [toIndex], editing
      * the *stored* id list [storedIds] rather than the projected one. Stored
      * entries that are not currently projected (hidden or uninstalled apps)

@@ -2,7 +2,6 @@ package dev.mercury.launcher.core.search
 
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import kotlin.math.abs
 
 data class SearchBang(
     val trigger: String,
@@ -31,7 +30,19 @@ sealed interface UtilityResult {
         val isApproximateCurrency: Boolean = false,
     ) : UtilityResult
 
-    data class BangRedirect(val bang: SearchBang, val resolvedUrl: String) : UtilityResult
+    /**
+     * Bang provider match. [query] is empty for a bare bang such as `!gh`;
+     * the UI should use [hasQuery] to show the provider row ("Search GitHub")
+     * instead of treating the empty-query URL as a completed search.
+     */
+    data class BangRedirect(
+        val bang: SearchBang,
+        val resolvedUrl: String,
+        val query: String = "",
+    ) : UtilityResult {
+        val hasQuery: Boolean
+            get() = query.isNotEmpty()
+    }
 }
 
 object UtilityAndBangParser {
@@ -68,16 +79,20 @@ object UtilityAndBangParser {
         return null
     }
 
+    private val bangRegex = Regex("""^(!\S+)(?:\s+([\s\S]*))?$""")
+
     private fun parseBang(trimmed: String, bangs: List<SearchBang>): UtilityResult.BangRedirect? {
         if (!trimmed.startsWith("!")) return null
-        val spaceIdx = trimmed.indexOf(' ')
-        if (spaceIdx <= 1 || spaceIdx == trimmed.lastIndex) return null
-        val trigger = trimmed.substring(0, spaceIdx).lowercase()
-        val query = trimmed.substring(spaceIdx + 1).trim()
-        if (query.isEmpty()) return null
+        val match = bangRegex.matchEntire(trimmed) ?: return null
+        val trigger = match.groupValues[1].lowercase()
+        val query = match.groupValues.getOrNull(2)?.trim().orEmpty()
         val bang = bangs.firstOrNull { it.trigger.lowercase() == trigger } ?: return null
         val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
-        return UtilityResult.BangRedirect(bang, bang.urlTemplate.replace("{q}", encoded))
+        return UtilityResult.BangRedirect(
+            bang = bang,
+            resolvedUrl = bang.urlTemplate.replace("{q}", encoded),
+            query = query,
+        )
     }
 
     private fun parseConversion(
@@ -156,7 +171,10 @@ object UtilityAndBangParser {
                 if (op != '*' && op != '/') break
                 pos++
                 val right = parseFactor() ?: return null
-                if (op == '/' && abs(right) < 1e-12) return null
+                // Only an actual zero divisor is invalid; tiny non-zero
+                // divisors are legitimate arithmetic and overflow is rejected
+                // by the finite-result check in parseMath.
+                if (op == '/' && right == 0.0) return null
                 left = if (op == '*') left * right else left / right
             }
             return left

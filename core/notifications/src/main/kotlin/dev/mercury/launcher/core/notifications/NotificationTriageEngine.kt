@@ -22,6 +22,29 @@ data class TriageSnapshot(
     val nextDigestEpochMs: Long,
 )
 
+enum class TriageBucket {
+    INLINE,
+    DIGEST,
+    SUPPRESSED,
+}
+
+/** Pure policy classifier shared by posting and rule-change re-triage. */
+object NotificationTriageClassifier {
+    fun classify(item: NotificationItem, rules: NotificationTriageRules): TriageBucket {
+        if (item.packageName in rules.mutedPackages) return TriageBucket.SUPPRESSED
+        if (item.isOngoing) return TriageBucket.SUPPRESSED
+
+        val isUrgent = item.priority == NotificationPriority.HIGH || item.priority == NotificationPriority.URGENT
+        val isWhitelisted = item.packageName in rules.whitelistedPackages
+        val surfaceInline = if (rules.whitelistMode) {
+            isWhitelisted || isUrgent
+        } else {
+            isUrgent || isWhitelisted || item.priority == NotificationPriority.DEFAULT
+        }
+        return if (surfaceInline) TriageBucket.INLINE else TriageBucket.DIGEST
+    }
+}
+
 class NotificationTriageEngine(
     private var rules: NotificationTriageRules = NotificationTriageRules(),
     initialEpochMs: Long = 0L,
@@ -31,29 +54,34 @@ class NotificationTriageEngine(
     private var nextDigestEpochMs: Long = initialEpochMs + rules.digestIntervalMinutes * 60_000L
 
     fun updateRules(newRules: NotificationTriageRules, nowEpochMs: Long) {
+        if (newRules == rules) return
         rules = newRules
         nextDigestEpochMs = nowEpochMs + rules.digestIntervalMinutes * 60_000L
+        retriageActiveNotifications()
+    }
+
+    /** Reclassifies all currently active items after a rule change. */
+    fun retriageActiveNotifications() {
+        val active = (inlineMap.values + digestMap.values).distinctBy { it.id }
+        inlineMap.clear()
+        digestMap.clear()
+        active.forEach(::onNotificationPosted)
     }
 
     fun onNotificationPosted(item: NotificationItem) {
-        if (item.packageName in rules.mutedPackages) return
-        if (item.isOngoing) return
-
-        val isUrgent = item.priority == NotificationPriority.HIGH || item.priority == NotificationPriority.URGENT
-        val isWhitelisted = item.packageName in rules.whitelistedPackages
-
-        val surfaceInline = if (rules.whitelistMode) {
-            isWhitelisted || isUrgent
-        } else {
-            isUrgent || isWhitelisted || item.priority == NotificationPriority.DEFAULT
-        }
-
-        if (surfaceInline) {
-            digestMap.remove(item.id)
-            inlineMap[item.id] = item
-        } else {
-            inlineMap.remove(item.id)
-            digestMap[item.id] = item
+        when (NotificationTriageClassifier.classify(item, rules)) {
+            TriageBucket.SUPPRESSED -> {
+                inlineMap.remove(item.id)
+                digestMap.remove(item.id)
+            }
+            TriageBucket.INLINE -> {
+                digestMap.remove(item.id)
+                inlineMap[item.id] = item
+            }
+            TriageBucket.DIGEST -> {
+                inlineMap.remove(item.id)
+                digestMap[item.id] = item
+            }
         }
     }
 
@@ -64,7 +92,9 @@ class NotificationTriageEngine(
 
     fun flushDueDigest(nowEpochMs: Long): List<NotificationItem> {
         if (nowEpochMs < nextDigestEpochMs) return emptyList()
-        val flushed = digestMap.values.sortedByDescending { it.timestampEpochMs }
+        val flushed = digestMap.values
+            .filterNot { it.isSensitiveRedacted }
+            .sortedByDescending { it.timestampEpochMs }
         digestMap.clear()
         nextDigestEpochMs = nowEpochMs + rules.digestIntervalMinutes * 60_000L
         return flushed

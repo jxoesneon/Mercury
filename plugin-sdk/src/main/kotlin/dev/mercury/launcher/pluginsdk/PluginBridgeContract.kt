@@ -69,6 +69,12 @@ object PluginBridgeContract {
     const val MAX_HITS_PER_PLUGIN = 10
     const val MAX_CALENDAR_ITEMS = 5
 
+    /**
+     * Semantic version of the host bridge contract. Kept in the SDK so hosts
+     * and plugins compare `minMercuryVersion` against the same default.
+     */
+    const val HOST_VERSION = "1.0.0"
+
     private val ALLOWED_DEEP_LINK_SCHEMES = setOf("http", "https", "geo", "content")
     private val URI_SCHEME_REGEX = Regex("[a-z][a-z0-9+.-]*")
 

@@ -241,7 +241,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         runtime = (application as MercuryApplication).runtime
         catalogAdapter = runtime.catalogAdapter
-        catalogAdapter.refreshCatalog()
+        runtime.requestCatalogRefresh()
         refreshSecondaryProfileState()
 
         requestNotificationPermissionIfNeeded()
@@ -251,6 +251,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val apps by catalogAdapter.apps.collectAsState(initial = emptyList())
+                val catalogTick by catalogAdapter.catalogRevision.collectAsState(initial = 0L)
+                LaunchedEffect(catalogTick) {
+                    if (catalogTick > 0) refreshSecondaryProfileState()
+                }
                 val storedFavorites by runtime.store.favorites.collectAsState()
                 val hiddenIds by runtime.store.hiddenIds.collectAsState()
                 val renames by runtime.store.renames.collectAsState()
@@ -260,6 +264,9 @@ class MainActivity : ComponentActivity() {
                 val customBangs by runtime.store.searchBangs.collectAsState()
                 val widgetSlots by runtime.widgetCoordinator.slots.collectAsState()
                 val triage by runtime.notificationBridge.snapshot.collectAsState()
+                val previewsByProfileKey by runtime.notificationBridge.previewsByProfileKey.collectAsState()
+                val badgesByProfileKey by runtime.notificationBridge.badgesByProfileKey.collectAsState()
+                val triageRules by runtime.store.triageRules.collectAsState()
                 val profileLayout by runtime.profileController.layout.collectAsState()
                 val privateSpace by runtime.profileController.privateSpace.collectAsState()
                 val secondaryProfiles by secondaryProfileUiState
@@ -286,7 +293,7 @@ class MainActivity : ComponentActivity() {
                 val listState = rememberLazyListState().also { homeListState = it }
                 val searchFocusRequester = remember { FocusRequester() }
                 val keyboardController = LocalSoftwareKeyboardController.current
-                val widgetViews = remember(widgetSlots) {
+                val widgetViews = remember(widgetSlots, resumeTick.intValue, catalogTick) {
                     widgetSlots.mapNotNull { slot ->
                         runtime.widgetCoordinator.createHostView(slot.appWidgetId)
                             ?.let { slot.appWidgetId to it }
@@ -294,7 +301,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // Widgets bound inside folders render only in the expanded
                 // folder view; they are deliberately absent from widgetViews.
-                val folderWidgetViews = remember(folders) {
+                val folderWidgetViews = remember(folders, resumeTick.intValue, catalogTick) {
                     folders.flatMap { it.widgetIds }.distinct().mapNotNull { id ->
                         runtime.widgetCoordinator.createHostView(id)
                             ?.let { id to it }
@@ -386,6 +393,7 @@ class MainActivity : ComponentActivity() {
 
                 // Favorites may be stored as canonical ids or bare package names (imports).
                 val favoriteIds = profileLayout?.favoriteKeys ?: storedFavorites
+                val effectiveHandedness = profileLayout?.handedness ?: handedness
                 val normalizedFolders = remember(folders, appsById, appsByPackage) {
                     folders.map { folder ->
                         folder.copy(
@@ -429,9 +437,6 @@ class MainActivity : ComponentActivity() {
                     } else {
                         UniversalSearchEngine.search(query, searchDocs)
                     }
-                }
-                val searchResults = remember(appHits, appsById) {
-                    appHits.mapNotNull { appsById[it.document.id] }
                 }
                 val bangs = remember(customBangs) { DefaultBangCatalog.mergedWith(customBangs) }
                 val utilityResult = remember(query, bangs, currencyRates) {
@@ -567,29 +572,34 @@ class MainActivity : ComponentActivity() {
                     popupShortcutsLoading = false
                 }
 
-                val inlineNotifications = remember(triage) {
-                    triage.inlineNotifications
-                        .filterNot { it.isSensitiveRedacted }
-                        .groupBy { it.packageName }
+                val inlineNotifications = remember(previewsByProfileKey) {
+                    previewsByProfileKey.mapValues { (_, items) ->
+                        items.filterNot { it.isSensitiveRedacted }
+                    }
                 }
 
                 // Triage badges are keyed by package; the UI indexes canonical
                 // ids, so fan the count out to every activity of the package.
-                val badgeCounts = remember(triage.badgeCountsByPackage, decorated) {
-                    HomeListOps.badgeCountsByCanonicalId(
-                        triage.badgeCountsByPackage,
+                val badgeCounts = remember(badgesByProfileKey, decorated) {
+                    HomeListOps.badgeCountsByCanonicalIdPerProfile(
+                        badgesByProfileKey,
                         decorated,
                     )
                 }
 
-                /** Single URI-opening path for search/provider/utility results. */
+                /** Single URI-opening path for search/provider/utility results.
+                 * Scheme validation lives at the trust boundaries: bang templates
+                 * are http(s)-only at the store, plugin deep links pass
+                 * isAllowedDeepLink at ingestion (which also allows geo: and
+                 * plugin-own schemes). */
                 fun openUri(uri: String) {
-                    runCatching {
+                    val launched = runCatching {
                         startActivity(
                             Intent(Intent.ACTION_VIEW, Uri.parse(uri))
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
-                    }
+                    }.isSuccess
+                    if (!launched) toast(getString(R.string.shortcut_open_failed))
                 }
 
                 /** Launches a mixed-type search result (app / shortcut / deep link). */
@@ -625,7 +635,7 @@ class MainActivity : ComponentActivity() {
                     state = MercuryHomeUiState(
                         clockLabel = clockLabel,
                         dateAndWeatherLabel = dateAndWeatherLabel,
-                        handedness = handedness,
+                        handedness = effectiveHandedness,
                         widgetSlots = widgetSlots,
                         favorites = projection.favorites,
                         folders = projection.popupFolders,
@@ -697,6 +707,29 @@ class MainActivity : ComponentActivity() {
                     // surface only paints the translucent scrim over it.
                     showsSystemWallpaper = true,
                     searchFocusRequester = searchFocusRequester,
+                    minimalBadgesOnly = triageRules.showMinimalBadgesOnly,
+                    onClockTap = {
+                        runCatching {
+                            startActivity(
+                                Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure { toast(getString(R.string.launch_failed)) }
+                    },
+                    onDateTap = {
+                        runCatching {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW)
+                                    .setData(
+                                        android.provider.CalendarContract.CONTENT_URI.buildUpon()
+                                            .appendPath("time")
+                                            .appendPath(System.currentTimeMillis().toString())
+                                            .build(),
+                                    )
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure { toast(getString(R.string.launch_failed)) }
+                    },
                     onLaunchApp = { key -> launchGated(key) },
                     onLaunchCanonicalId = { id ->
                         (appsById[id] ?: appsByPackage[id]?.firstOrNull())?.let { launchGated(it.key) }
@@ -727,17 +760,34 @@ class MainActivity : ComponentActivity() {
                         if (query.isBlank() || bang == null) {
                             query = (provider.trigger ?: provider.id) + " "
                         } else {
-                            openUri(bang.urlTemplate.replace("{q}", Uri.encode(query)))
+                            val term = query.trimStart().let { raw ->
+                                val trigger = bang.trigger
+                                if (raw.startsWith(trigger, ignoreCase = true)) {
+                                    raw.drop(trigger.length).trim()
+                                } else {
+                                    raw
+                                }
+                            }
+                            if (term.isEmpty()) {
+                                query = bang.trigger + " "
+                            } else {
+                                openUri(bang.urlTemplate.replace("{q}", Uri.encode(term)))
+                            }
                         }
                     },
                     onSearchSubmit = {
                         val redirect = utilityResult as? UtilityResult.BangRedirect
-                        when {
-                            redirect != null -> openUri(redirect.resolvedUrl)
-                            searchResults.isNotEmpty() -> launchGated(searchResults.first().key)
-                            else -> searchRows.firstNotNullOfOrNull { row ->
-                                (row as? MercurySearchRow.Extra)?.result
-                            }?.let { openSearchResult(it) }
+                        if (redirect != null) {
+                            openUri(redirect.resolvedUrl)
+                        } else {
+                            // searchRows is the merged, re-ranked list the user
+                            // actually sees: its first row is the submit target,
+                            // whether that is an app or a contact/calendar/plugin hit.
+                            when (val top = searchRows.firstOrNull()) {
+                                is MercurySearchRow.App -> launchGated(top.app.key)
+                                is MercurySearchRow.Extra -> openSearchResult(top.result)
+                                null -> Unit
+                            }
                         }
                     },
                     onOpenSettings = {
@@ -803,6 +853,11 @@ class MainActivity : ComponentActivity() {
                             it.copy(minHeightDp = minHeightDp)
                         }
                     },
+                    // No EXTRA_FOLDER_ID: the picker lands the widget in the
+                    // home pager rather than inside a folder.
+                    onPickWidget = {
+                        startActivity(Intent(this@MainActivity, WidgetPickActivity::class.java))
+                    },
                     folderWidgetViews = folderWidgetViews,
                     onSwipeUp = {
                         searchFocusRequester.requestFocus()
@@ -814,7 +869,11 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch { runtime.dismissNotification(item.id) }
                     },
                     onReplyNotification = { item, text ->
-                        lifecycleScope.launch { runtime.replyToNotification(item.id, text) }
+                        lifecycleScope.launch {
+                            if (!runtime.replyToNotification(item.id, text)) {
+                                toast(getString(R.string.notification_reply_failed))
+                            }
+                        }
                     },
                     onTogglePrivateSpace = { togglePrivateSpace() },
                     onToggleWorkProfile = { toggleWorkProfile() },
@@ -850,12 +909,12 @@ class MainActivity : ComponentActivity() {
                                 runtime.store.removeFolder(folder.id)
                             }
                             FolderAction.TOGGLE_HIDE_MEMBERS ->
-                                runtime.store.upsertFolder(
-                                    folder.copy(
+                                runtime.store.updateFolder(folder.id) { stored ->
+                                    stored.copy(
                                         hideMembersFromAllApps =
-                                            !folder.hideMembersFromAllApps,
-                                    ),
-                                )
+                                            !stored.hideMembersFromAllApps,
+                                    )
+                                }
                             FolderAction.ADD_WIDGET -> startActivity(
                                 Intent(this@MainActivity, WidgetPickActivity::class.java)
                                     .putExtra(
@@ -867,17 +926,21 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onFolderMemberAction = { folder, canonicalId, memberAction ->
-                        val keys = HomeListOps.folderMemberKeysAfter(
-                            folder.appKeys,
-                            canonicalId,
-                            memberAction,
-                        )
-                        if (keys != folder.appKeys) {
-                            runtime.store.upsertFolder(folder.copy(appKeys = keys))
+                        runtime.store.updateFolder(folder.id) { stored ->
+                            val keys = HomeListOps.folderMemberKeysAfter(
+                                stored.appKeys,
+                                canonicalId,
+                                memberAction,
+                            )
+                            stored.copy(appKeys = keys)
                         }
                     },
                     onRenameFolder = { folder, name ->
-                        if (name != null) runtime.store.upsertFolder(folder.copy(name = name))
+                        if (name != null) {
+                            runtime.store.updateFolder(folder.id) { stored ->
+                                stored.copy(name = name)
+                            }
+                        }
                     },
                     onCreateFolder = { app, name ->
                         runtime.store.upsertFolder(
@@ -890,10 +953,8 @@ class MainActivity : ComponentActivity() {
                     },
                     onAddToFolder = { app, folderId ->
                         val canonicalId = app.key.toCanonicalId()
-                        folders.firstOrNull { it.id == folderId }?.let { folder ->
-                            runtime.store.upsertFolder(
-                                folder.copy(appKeys = (folder.appKeys + canonicalId).distinct()),
-                            )
+                        runtime.store.updateFolder(folderId) { stored ->
+                            stored.copy(appKeys = (stored.appKeys + canonicalId).distinct())
                         }
                     },
                     onUtilityResultClick = { result ->
@@ -930,6 +991,7 @@ class MainActivity : ComponentActivity() {
                     keyboardController?.hide()
                     popupApp = null
                     iconPickerApp = null
+                    strictCountdown.value = null
                 }
 
                 BackHandler {
@@ -942,7 +1004,9 @@ class MainActivity : ComponentActivity() {
                 iconPickerApp?.let { app ->
                     IconOverridePickerDialog(
                         appLabel = app.effectiveLabel,
-                        packs = remember { this@MainActivity.queryInstalledIconPacks() },
+                        packs = produceState<List<dev.mercury.launcher.platform.android.InstalledIconPack>?>(initialValue = null, app) {
+                            value = withContext(Dispatchers.IO) { this@MainActivity.queryInstalledIconPacks() }
+                        }.value.orEmpty(),
                         loadDrawables = { packPackage ->
                             withContext(Dispatchers.IO) {
                                 runtime.iconLoader.listPackDrawables(packPackage)
@@ -974,8 +1038,9 @@ class MainActivity : ComponentActivity() {
                     AppPopupSheet(
                         app = app,
                         icon = appIcons[app.key.toCanonicalId()],
-                        notifications = inlineNotifications[app.key.packageName]
-                            .orEmpty(),
+                        notifications = inlineNotifications[
+                            app.key.packageName + "#" + app.key.profileType.name,
+                        ].orEmpty(),
                         shortcuts = popupShortcuts,
                         shortcutsLoading = popupShortcutsLoading,
                         defaultLauncher = popupDefaultLauncher,
@@ -1055,9 +1120,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestNotificationPermissionIfNeeded() {
+        // The prompt is only useful when digests can actually fire (an interval
+        // of 1440 min means "never"), and the system remembers a denial — but
+        // re-launching the prompt on every cold start is nagging, so Mercury
+        // asks at most once per install. The user can still grant it later
+        // from system settings.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !SystemPermissionGate.canPostNotifications(this)
+            !SystemPermissionGate.canPostNotifications(this) &&
+            SystemPermissionGate.isNotificationListenerEnabled(this) &&
+            runtime.store.triageRules.value.digestIntervalMinutes < 1440 &&
+            !runtime.store.wasPostNotificationsPrompted
         ) {
+            runtime.store.wasPostNotificationsPrompted = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -1234,16 +1308,23 @@ private fun IconOverridePickerDialog(
                     }
                 }
             } else {
-                val drawables by produceState<List<Pair<String, ImageBitmap>>>(
-                    initialValue = emptyList(),
+                val drawables by produceState<List<Pair<String, ImageBitmap>>?>(
+                    initialValue = null,
                     pack,
                 ) {
                     value = loadDrawables(pack)
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(280.dp)) {
-                    if (drawables.isEmpty()) {
+                    val loaded = drawables
+                    if (loaded == null) {
                         Text(
                             "Loading…",
+                            modifier = Modifier.align(Alignment.Center),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (loaded.isEmpty()) {
+                        Text(
+                            "No usable icons in this pack",
                             modifier = Modifier.align(Alignment.Center),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1252,7 +1333,7 @@ private fun IconOverridePickerDialog(
                         columns = GridCells.Fixed(4),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(drawables, key = { it.first }) { (name, bitmap) ->
+                        items(loaded.orEmpty(), key = { it.first }) { (name, bitmap) ->
                             Image(
                                 bitmap = bitmap,
                                 contentDescription = name,

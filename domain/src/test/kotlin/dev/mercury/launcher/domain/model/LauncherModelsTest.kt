@@ -50,12 +50,14 @@ class LauncherModelsTest {
     @Test
     fun `PopupFolder, WidgetSlot, WallpaperPalette, and NotificationItem enforce invariants`() {
         val folder = PopupFolder("f1", "Work", listOf("a/b#WORK"), true, listOf(1))
-        val slot = WidgetSlot(1, "com.w/Provider", 200, 120, 0)
+        val slot = WidgetSlot(1, "com.w/Provider", 200, 120, 0, columnSpan = 2, rowSpan = 1)
         val palette = WallpaperPalette(0xFF112233.toInt(), 0xFF445566.toInt(), 0xFF778899.toInt(), true, false)
         val notif = NotificationItem("n1", "com.chat", "Alice", "Hello", 1000L, false, false, true, NotificationPriority.HIGH)
 
         folder.id shouldBe "f1"
         slot.appWidgetId shouldBe 1
+        slot.columnSpan shouldBe 2
+        slot.rowSpan shouldBe 1
         palette.supportsDarkText shouldBe true
         notif.priority shouldBe NotificationPriority.HIGH
 
@@ -69,8 +71,37 @@ class LauncherModelsTest {
         shouldThrow<IllegalArgumentException> { WidgetSlot(0, "p", 0, 10) }
         shouldThrow<IllegalArgumentException> { WidgetSlot(0, "p", 10, 0) }
         shouldThrow<IllegalArgumentException> { WidgetSlot(0, "p", 10, 10, -1) }
+        shouldThrow<IllegalArgumentException> { WidgetSlot(0, "p", 10, 10, columnSpan = 0) }
+        shouldThrow<IllegalArgumentException> { WidgetSlot(0, "p", 10, 10, rowSpan = 0) }
         shouldThrow<IllegalArgumentException> { NotificationItem("", "p", "t", "x", 0L) }
         shouldThrow<IllegalArgumentException> { NotificationItem("1", "", "t", "x", 0L) }
         shouldThrow<IllegalArgumentException> { NotificationItem("1", "p", "t", "x", -1L) }
+    }
+
+    @Test
+    fun `context profile and posture layout models enforce invariants`() {
+        val layout = PostureLayoutConfig(
+            posture = DisplayPosture.PHONE_PORTRAIT,
+            favoriteKeys = listOf("a/b#PERSONAL"),
+            columnCount = 2,
+            handedness = Handedness.LEFT,
+            widgetSlots = listOf(WidgetSlot(1, "p/Provider", 100, 100)),
+        )
+        val profile = ContextProfileConfig(
+            id = "work",
+            name = "Work",
+            mode = ContextMode.WORK,
+            postureLayouts = mapOf(DisplayPosture.PHONE_PORTRAIT to layout),
+            triggerTag = "tag",
+        )
+        profile.mode shouldBe ContextMode.WORK
+        profile.postureLayouts[DisplayPosture.PHONE_PORTRAIT] shouldBe layout
+        ContextMode.entries.size shouldBe 5
+
+        shouldThrow<IllegalArgumentException> { layout.copy(columnCount = 0) }
+        shouldThrow<IllegalArgumentException> { layout.copy(columnCount = 5) }
+        shouldThrow<IllegalArgumentException> { profile.copy(id = " ") }
+        shouldThrow<IllegalArgumentException> { profile.copy(name = " ") }
+        shouldThrow<IllegalArgumentException> { profile.copy(postureLayouts = emptyMap()) }
     }
 }

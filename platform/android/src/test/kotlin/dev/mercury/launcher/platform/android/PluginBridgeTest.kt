@@ -14,6 +14,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -127,6 +128,34 @@ class PluginBridgeTest {
         PluginBundleCodec.decodeCalendarItems(null).shouldBeEmpty()
     }
 
+    @Test
+    fun `malformed bundles fail closed without throwing`() {
+        PluginBundleCodec.decodeSearchHits(
+            Bundle().apply { putString(PluginBridgeContract.RESULT_HITS, "not-a-parcelable-list") },
+        ).shouldBeEmpty()
+        PluginBundleCodec.decodeCalendarItems(
+            Bundle().apply { putString(PluginBridgeContract.RESULT_ITEMS, "not-a-parcelable-list") },
+        ).shouldBeEmpty()
+        PluginBundleCodec.decodeWeather(
+            Bundle().apply { putString(PluginBridgeContract.RESULT_TEMPERATURE_CELSIUS, "hot") },
+        ).shouldBeNull()
+
+        // A malformed child is dropped while valid siblings still decode.
+        val mixed = Bundle().apply {
+            putParcelableArrayList(
+                PluginBridgeContract.RESULT_HITS,
+                arrayListOf(
+                    Bundle().apply { putString(PluginBridgeContract.HIT_TITLE, "missing id") },
+                    Bundle().apply {
+                        putString(PluginBridgeContract.HIT_ID, "valid")
+                        putString(PluginBridgeContract.HIT_TITLE, "Valid")
+                    },
+                ),
+            )
+        }
+        PluginBundleCodec.decodeSearchHits(mixed).map { it.id } shouldBe listOf("valid")
+    }
+
     // endregion
 
     // region discovery
@@ -154,6 +183,46 @@ class PluginBridgeTest {
         )
         val entry = PluginDiscovery.discover(context).single() as PluginDiscoveryEntry.Rejected
         entry.errors shouldBe listOf("manifest is not valid JSON")
+    }
+
+    @Test
+    @Config(sdk = [32])
+    fun `discovery rejects plugin requiring a newer host`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val component = ComponentName("com.example.newerplugin", "com.example.newerplugin.Provider")
+        val shadow = shadowOf(context.packageManager)
+        shadow.installPackage(PackageInfo().apply { packageName = component.packageName })
+        shadow.addOrUpdateProvider(
+            ProviderInfo().apply {
+                packageName = component.packageName
+                name = component.className
+                authority = "com.example.newerplugin.bridge"
+                metaData = Bundle().apply {
+                    putString(
+                        PluginBridgeContract.MANIFEST_META_DATA,
+                        """
+                        {
+                          "sdkVersion": 1,
+                          "pluginId": "com.example.newerplugin",
+                          "displayName": "Newer",
+                          "versionName": "1.0.0",
+                          "capabilities": ["WEATHER_PROVIDER"],
+                          "requiresNetwork": false,
+                          "minMercuryVersion": "2.0.0"
+                        }
+                        """.trimIndent(),
+                    )
+                }
+            },
+        )
+        shadow.addIntentFilterForProvider(
+            component,
+            IntentFilter(PluginBridgeContract.PROVIDER_INTENT_ACTION),
+        )
+        val entry = PluginDiscovery.discover(context, hostVersion = "1.0.0").single()
+        entry.shouldBeInstanceOf<PluginDiscoveryEntry.Rejected>()
+        (entry as PluginDiscoveryEntry.Rejected).errors.single() shouldBe
+            "minMercuryVersion 2.0.0 exceeds host version 1.0.0"
     }
 
     // endregion

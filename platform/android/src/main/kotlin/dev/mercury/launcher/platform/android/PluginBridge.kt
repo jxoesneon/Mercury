@@ -85,7 +85,10 @@ object PluginManifestParser {
  */
 object PluginDiscovery {
 
-    fun discover(context: Context): List<PluginDiscoveryEntry> {
+    fun discover(
+        context: Context,
+        hostVersion: String = PluginBridgeContract.HOST_VERSION,
+    ): List<PluginDiscoveryEntry> {
         val pm = context.packageManager
         val intent = Intent(PluginBridgeContract.PROVIDER_INTENT_ACTION)
         val providers = if (Build.VERSION.SDK_INT >= 33) {
@@ -99,12 +102,13 @@ object PluginDiscovery {
         }.orEmpty()
         return providers
             .mapNotNull { resolve -> resolve.providerInfo }
-            .mapNotNull { provider -> entryFor(context, provider) }
+            .mapNotNull { provider -> entryFor(context, provider, hostVersion) }
     }
 
     private fun entryFor(
         context: Context,
         provider: ProviderInfo,
+        hostVersion: String,
     ): PluginDiscoveryEntry? {
         val authority = provider.authority?.takeIf { it.isNotBlank() } ?: return null
         val packageName = provider.packageName?.takeIf { it.isNotBlank() } ?: return null
@@ -121,7 +125,7 @@ object PluginDiscovery {
                 authority,
                 listOf("manifest is not valid JSON"),
             )
-        return when (val result = PluginManifestValidator.validate(manifest)) {
+        return when (val result = PluginManifestValidator.validate(manifest, hostVersion)) {
             is Valid -> {
                 val cert = signingCertSha256(context, packageName)
                     ?: return PluginDiscoveryEntry.Rejected(
@@ -200,53 +204,65 @@ object PluginBundleCodec {
 
     fun decodeWeather(bundle: Bundle?): WeatherSnapshot? {
         bundle ?: return null
-        val temperature = bundle.getDouble(PluginBridgeContract.RESULT_TEMPERATURE_CELSIUS, Double.NaN)
-        if (temperature.isNaN()) return null
-        return WeatherSnapshot(
-            temperatureCelsius = temperature,
-            conditionSummary = bundle.getString(PluginBridgeContract.RESULT_CONDITION).orEmpty(),
-            locationLabel = bundle.getString(PluginBridgeContract.RESULT_LOCATION).orEmpty(),
-        )
+        return runCatching {
+            val temperature = bundle.getDouble(PluginBridgeContract.RESULT_TEMPERATURE_CELSIUS, Double.NaN)
+            if (temperature.isNaN()) return@runCatching null
+            WeatherSnapshot(
+                temperatureCelsius = temperature,
+                conditionSummary = bundle.getString(PluginBridgeContract.RESULT_CONDITION).orEmpty(),
+                locationLabel = bundle.getString(PluginBridgeContract.RESULT_LOCATION).orEmpty(),
+            )
+        }.getOrNull()
     }
 
     fun decodeSearchHits(bundle: Bundle?): List<PluginSearchHit> {
         bundle ?: return emptyList()
-        return parcelableBundles(bundle, PluginBridgeContract.RESULT_HITS)
-            .mapNotNull { hit ->
-                val id = hit.getString(PluginBridgeContract.HIT_ID)?.takeIf { it.isNotBlank() }
-                    ?: return@mapNotNull null
-                PluginSearchHit(
-                    id = id,
-                    title = hit.getString(PluginBridgeContract.HIT_TITLE).orEmpty(),
-                    subtitle = hit.getString(PluginBridgeContract.HIT_SUBTITLE).orEmpty(),
-                    deepLinkUri = hit.getString(PluginBridgeContract.HIT_DEEP_LINK).orEmpty(),
-                )
-            }
-            .take(PluginBridgeContract.MAX_HITS_PER_PLUGIN)
+        return runCatching {
+            parcelableBundles(bundle, PluginBridgeContract.RESULT_HITS)
+                .mapNotNull { hit ->
+                    runCatching {
+                        val id = hit.getString(PluginBridgeContract.HIT_ID)?.takeIf { it.isNotBlank() }
+                            ?: return@runCatching null
+                        PluginSearchHit(
+                            id = id,
+                            title = hit.getString(PluginBridgeContract.HIT_TITLE).orEmpty(),
+                            subtitle = hit.getString(PluginBridgeContract.HIT_SUBTITLE).orEmpty(),
+                            deepLinkUri = hit.getString(PluginBridgeContract.HIT_DEEP_LINK).orEmpty(),
+                        )
+                    }.getOrNull()
+                }
+                .take(PluginBridgeContract.MAX_HITS_PER_PLUGIN)
+        }.getOrDefault(emptyList())
     }
 
     fun decodeCalendarItems(bundle: Bundle?): List<PluginCalendarAgendaItem> {
         bundle ?: return emptyList()
-        return parcelableBundles(bundle, PluginBridgeContract.RESULT_ITEMS)
-            .mapNotNull { item ->
-                val title = item.getString(PluginBridgeContract.ITEM_TITLE)
-                    ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                PluginCalendarAgendaItem(
-                    title = title,
-                    startEpochMs = item.getLong(PluginBridgeContract.ITEM_START_EPOCH_MS),
-                    endEpochMs = item.getLong(PluginBridgeContract.ITEM_END_EPOCH_MS),
-                )
-            }
-            .take(PluginBridgeContract.MAX_CALENDAR_ITEMS)
+        return runCatching {
+            parcelableBundles(bundle, PluginBridgeContract.RESULT_ITEMS)
+                .mapNotNull { item ->
+                    runCatching {
+                        val title = item.getString(PluginBridgeContract.ITEM_TITLE)
+                            ?.takeIf { it.isNotBlank() } ?: return@runCatching null
+                        PluginCalendarAgendaItem(
+                            title = title,
+                            startEpochMs = item.getLong(PluginBridgeContract.ITEM_START_EPOCH_MS),
+                            endEpochMs = item.getLong(PluginBridgeContract.ITEM_END_EPOCH_MS),
+                        )
+                    }.getOrNull()
+                }
+                .take(PluginBridgeContract.MAX_CALENDAR_ITEMS)
+        }.getOrDefault(emptyList())
     }
 
     @Suppress("DEPRECATION")
     private fun parcelableBundles(bundle: Bundle, key: String): List<Bundle> =
-        if (Build.VERSION.SDK_INT >= 33) {
-            bundle.getParcelableArrayList(key, Bundle::class.java).orEmpty()
-        } else {
-            bundle.getParcelableArrayList<Bundle>(key).orEmpty()
-        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                bundle.getParcelableArrayList(key, Bundle::class.java).orEmpty()
+            } else {
+                bundle.getParcelableArrayList<Bundle>(key).orEmpty()
+            }
+        }.getOrDefault(emptyList())
 }
 
 /**

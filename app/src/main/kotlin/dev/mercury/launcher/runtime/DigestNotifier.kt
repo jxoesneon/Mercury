@@ -31,6 +31,10 @@ class DigestNotifier(
                     ).apply {
                         description = context.getString(R.string.digest_channel_description)
                         setShowBadge(false)
+                        // Defense-in-depth (@MER-NOTIF-01): digest lines carry
+                        // notification content, so the channel never renders on
+                        // the lock screen even before per-item triage filtering.
+                        lockscreenVisibility = Notification.VISIBILITY_SECRET
                     },
                 )
             }
@@ -66,6 +70,10 @@ class DigestNotifier(
                 .setContentIntent(contentIntent)
                 .setAutoCancel(true)
                 .setGroup(GROUP_KEY)
+                // The channel is created VISIBILITY_SECRET, but existing installs
+                // keep their original channel — pin the notification itself so
+                // digest content never renders on the lock screen either way.
+                .setVisibility(Notification.VISIBILITY_SECRET)
                 .build()
 
             nm.notify(DIGEST_NOTIFICATION_ID, notification)

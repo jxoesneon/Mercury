@@ -9,7 +9,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
+import dev.mercury.launcher.core.backup.MercuryBackup
 import dev.mercury.launcher.core.backup.MercuryBackupV1
+import dev.mercury.launcher.core.backup.MercuryBackupV2
 import dev.mercury.launcher.runtime.BackupIo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -66,7 +68,7 @@ class BackupTransferActivity : ComponentActivity() {
         }
     }
 
-    private var pendingBackup: MercuryBackupV1? = null
+    private var pendingBackup: MercuryBackup? = null
     private var confirmDialog: AlertDialog? = null
 
     override fun onDestroy() {
@@ -102,15 +104,22 @@ class BackupTransferActivity : ComponentActivity() {
         }
     }
 
-    private fun showImportConfirmation(backup: MercuryBackupV1) {
+    private fun backupCounts(backup: MercuryBackup): List<Int> = when (backup) {
+        is MercuryBackupV1 -> listOf(backup.favorites.size, backup.folders.size, backup.hiddenApps.size, backup.renamedApps.size)
+        is MercuryBackupV2 -> listOf(backup.favorites.size, backup.folders.size, backup.hiddenApps.size, backup.renamedApps.size)
+    }
+
+    private fun favoriteCountOf(backup: MercuryBackup): Int = when (backup) {
+        is MercuryBackupV1 -> backup.favorites.size
+        is MercuryBackupV2 -> backup.favorites.size
+    }
+
+    private fun showImportConfirmation(backup: MercuryBackup) {
         // A second import intent while one is pending must not stack dialogs.
         confirmDialog?.dismiss()
         val counts = getString(
             R.string.backup_confirm_counts,
-            backup.favorites.size,
-            backup.folders.size,
-            backup.hiddenApps.size,
-            backup.renamedApps.size,
+            *backupCounts(backup).map { it as Any }.toTypedArray(),
         )
         confirmDialog = AlertDialog.Builder(this)
             .setTitle(R.string.backup_confirm_title)
@@ -120,7 +129,7 @@ class BackupTransferActivity : ComponentActivity() {
                 pendingBackup = null
                 if (pending != null) {
                     (application as MercuryApplication).runtime.applyBackup(pending)
-                    toast(getString(R.string.backup_imported, pending.favorites.size))
+                    toast(getString(R.string.backup_imported, favoriteCountOf(pending)))
                     setResult(RESULT_OK)
                 }
                 finish()
