@@ -12,6 +12,7 @@ import dev.mercury.launcher.domain.model.PopupFolder
 import dev.mercury.launcher.domain.model.PostureLayoutConfig
 import dev.mercury.launcher.domain.model.PrivateSpacePreference
 import dev.mercury.launcher.domain.model.SearchBangPreference
+import dev.mercury.launcher.domain.model.ThemePreference
 import dev.mercury.launcher.domain.model.WellbeingPreference
 import dev.mercury.launcher.domain.model.WidgetSlot
 
@@ -228,6 +229,17 @@ object BackupDomainMapper {
             entryPointHiddenWhenLocked = backup.privateSpace.entryPointHiddenWhenLocked,
         ),
         profiles = backup.profiles.map(::toDomainProfile),
+        theme = backup.theme?.let { t ->
+            ThemePreference(
+                iconShape = t.iconShape,
+                iconSizePercent = t.iconSizePercent,
+                normalizeUnthemed = t.normalizeUnthemed,
+                colorMode = t.colorMode,
+                themeColorOverride = t.themeColorOverride,
+                fontId = t.fontId,
+                clockStyle = t.clockStyle,
+            )
+        },
     )
 
     /**
@@ -318,5 +330,16 @@ object BackupDomainMapper {
             isLocked = preferences.privateSpace.isLocked,
             entryPointHiddenWhenLocked = preferences.privateSpace.entryPointHiddenWhenLocked,
         ),
+        theme = preferences.theme?.let { t ->
+            BackupThemeConfig(
+                iconShape = t.iconShape,
+                iconSizePercent = t.iconSizePercent,
+                normalizeUnthemed = t.normalizeUnthemed,
+                colorMode = t.colorMode,
+                themeColorOverride = t.themeColorOverride,
+                fontId = t.fontId,
+                clockStyle = t.clockStyle,
+            )
+        },
     )
 }

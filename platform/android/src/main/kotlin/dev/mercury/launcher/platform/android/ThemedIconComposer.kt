@@ -8,6 +8,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.Rect
 import android.graphics.RectF
+import dev.mercury.launcher.domain.model.IconShape
 
 /**
  * Composites a themed (monochrome) app icon: a solid background plate with the
@@ -26,17 +27,21 @@ class ThemedIconComposer {
     /**
      * Renders [glyph] tinted [glyphArgb] over a [plateArgb] plate of
      * [outputSize] px. Only the glyph's alpha channel matters; its colours are
-     * replaced by [glyphArgb] via a `SRC_IN` color filter.
+     * replaced by [glyphArgb] via a `SRC_IN` color filter. A null [shape]
+     * preserves the historical rounded-rectangle mask; non-null shapes use the
+     * exact [IconShapeGeometry] silhouette.
      */
     fun compose(
         glyph: Bitmap,
         plateArgb: Int,
         glyphArgb: Int,
         outputSize: Int = DEFAULT_OUTPUT_SIZE,
+        shape: IconShape? = null,
     ): Bitmap {
         require(outputSize > 0) { "outputSize must be positive" }
         val full = Rect(0, 0, outputSize, outputSize)
-        val mask = roundedRectPath(outputSize)
+        val mask = shape?.let { IconShapeGeometry.pathFor(it, outputSize) }
+            ?: roundedRectPath(outputSize)
 
         val out = Bitmap.createBitmap(outputSize, outputSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)

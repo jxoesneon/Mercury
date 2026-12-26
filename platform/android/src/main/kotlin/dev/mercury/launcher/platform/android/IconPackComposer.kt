@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import dev.mercury.launcher.domain.model.IconShape
 import kotlin.math.roundToInt
 
 /**
@@ -29,6 +30,7 @@ import kotlin.math.roundToInt
  */
 class IconPackComposer {
 
+    private val normalizer = IconNormalizer()
     private val srcPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
@@ -56,7 +58,10 @@ class IconPackComposer {
     /**
      * Composites [appIcon] with the pack layers into a square [Bitmap] of
      * [outputSize]. All layer bitmaps may be null; they are scaled to the
-     * output square when present.
+     * output square when present. When [shape] is supplied, pack composition is
+     * completed first and the final tile is clipped to that silhouette.
+     * [normalizeUnthemed] adds a generated plate only when the pack has no back
+     * layer of its own.
      */
     fun compose(
         appIcon: Bitmap,
@@ -65,6 +70,8 @@ class IconPackComposer {
         upon: Bitmap?,
         scaleFactor: Float = 1.0f,
         outputSize: Int = outputSize(back, mask, upon),
+        shape: IconShape? = null,
+        normalizeUnthemed: Boolean = false,
     ): Bitmap {
         require(outputSize > 0) { "outputSize must be positive" }
         val full = Rect(0, 0, outputSize, outputSize)
@@ -82,12 +89,14 @@ class IconPackComposer {
         val outCanvas = Canvas(output)
         if (back != null) {
             outCanvas.drawBitmap(back, null, full, srcPaint)
+        } else if (shape != null && normalizeUnthemed) {
+            outCanvas.drawColor(normalizer.backplateColorFor(appIcon))
         }
         outCanvas.drawBitmap(iconLayer, 0f, 0f, srcPaint)
         if (upon != null) {
             outCanvas.drawBitmap(upon, null, full, srcPaint)
         }
-        return output
+        return shape?.let { normalizer.clipToShape(output, it, outputSize) } ?: output
     }
 
     companion object {

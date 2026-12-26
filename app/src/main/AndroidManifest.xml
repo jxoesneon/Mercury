@@ -13,6 +13,9 @@
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Opt-in: downloadable fonts only (user-initiated, direct fetch from font repository) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Launcher-facing hidden/private profile visibility (Android 15+, normal level) -->
     <uses-permission android:name="android.permission.ACCESS_HIDDEN_PROFILES" />
 

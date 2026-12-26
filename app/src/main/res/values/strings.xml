@@ -81,6 +81,35 @@
     <string name="settings_section_hidden_apps">Hidden apps</string>
     <string name="settings_hidden_apps_none">No hidden apps</string>
     <string name="settings_unhide">Unhide</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_icon_shape">Icon shape</string>
+    <string name="settings_icon_shape_desc">Every icon is reshaped onto this silhouette</string>
+    <string name="settings_shape_squircle">Squircle</string>
+    <string name="settings_shape_circle">Circle</string>
+    <string name="settings_shape_rounded_square">Rounded square</string>
+    <string name="settings_shape_teardrop">Teardrop</string>
+    <string name="settings_shape_hexagon">Hexagon</string>
+    <string name="settings_icon_size">Icon size</string>
+    <string name="settings_icon_size_format">%1$d%%</string>
+    <string name="settings_normalize_unthemed">Normalize unthemed icons</string>
+    <string name="settings_normalize_unthemed_desc">Reshape icons without pack coverage onto a generated backplate</string>
+    <string name="settings_color_mode">Color theme</string>
+    <string name="settings_color_wallpaper">Wallpaper palette</string>
+    <string name="settings_color_dark">Ciel dark</string>
+    <string name="settings_color_light">Light</string>
+    <string name="settings_theme_color">Accent color</string>
+    <string name="settings_theme_color_auto">Automatic</string>
+    <string name="settings_clock_style">Clock style</string>
+    <string name="settings_clock_outline">Outline</string>
+    <string name="settings_clock_bold">Bold condensed</string>
+    <string name="settings_clock_classic">Classic</string>
+    <string name="settings_clock_minimal">Minimal</string>
+    <string name="settings_font">Typeface</string>
+    <string name="settings_font_system">System default</string>
+    <string name="settings_font_download">Download</string>
+    <string name="settings_font_downloading">Downloading…</string>
+    <string name="settings_font_error_format">Download failed — tap to retry</string>
+
     <string name="settings_section_iconpack">Icon pack</string>
     <string name="settings_iconpack_default">Default (adaptive icons)</string>
     <string name="settings_iconpack_none">No icon packs installed</string>
@@ -114,7 +143,7 @@
     <string name="settings_section_usage_limits">Usage limits</string>
     <string name="settings_usage_limits_desc">Checked apps are put in strict mode: launches wait out the delay above.</string>
     <string name="settings_section_plugins">Plugins</string>
-    <string name="settings_plugins_note">Plugins are apps that extend Mercury with weather, search and calendar data. Every plugin stays off until you enable it here. Mercury itself never uses the network.</string>
+    <string name="settings_plugins_note">Plugins are apps that extend Mercury with weather, search and calendar data. Every plugin stays off until you enable it here. Mercury itself only uses the network when you explicitly download a typeface.</string>
     <string name="settings_plugins_empty">No plugin providers found on this device.</string>
     <string name="settings_plugins_invalid">Invalid manifest</string>
     <string name="settings_plugins_network">Declares network use</string>
@@ -123,7 +152,7 @@
     <string name="settings_plugins_enable_title">Enable %1$s?</string>
     <string name="settings_plugins_enable_disclosure">While enabled, search text you type is sent to %1$s for plugin search results.</string>
     <string name="settings_plugins_enable_network">This plugin declares that it uses the network.</string>
-    <string name="settings_plugins_no_weather">Mercury core has no network access, so no weather is shown unless a weather plugin is installed and enabled.</string>
+    <string name="settings_plugins_no_weather">Mercury core does not fetch online data, so no weather is shown unless a weather plugin is installed and enabled.</string>
     <string name="glance_digest_count_format" formatted="true">%1$d in digest</string>
     <string name="settings_section_profiles">Context profiles</string>
     <string name="settings_profiles_desc">Named favorite sets with their own posture layout. The active profile replaces the home favorites until it is removed.</string>

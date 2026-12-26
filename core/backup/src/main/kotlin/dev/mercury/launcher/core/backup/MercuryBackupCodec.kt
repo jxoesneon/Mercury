@@ -1,8 +1,11 @@
 package dev.mercury.launcher.core.backup
 
+import dev.mercury.launcher.domain.model.ClockStyle
+import dev.mercury.launcher.domain.model.ColorMode
 import dev.mercury.launcher.domain.model.ContextMode
 import dev.mercury.launcher.domain.model.DisplayPosture
 import dev.mercury.launcher.domain.model.Handedness
+import dev.mercury.launcher.domain.model.IconShape
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -182,6 +185,26 @@ data class BackupPrivateSpaceConfig(
     val entryPointHiddenWhenLocked: Boolean = true,
 )
 
+/**
+ * Theme/icon-appearance section of the v2 schema. Every field is optional on
+ * decode so v2 payloads written before this section existed still import with
+ * the [dev.mercury.launcher.domain.model.ThemePreference] companion defaults.
+ */
+data class BackupThemeConfig(
+    val iconShape: IconShape = IconShape.SQUIRCLE,
+    val iconSizePercent: Int = 100,
+    val normalizeUnthemed: Boolean = true,
+    val colorMode: ColorMode = ColorMode.WALLPAPER,
+    val themeColorOverride: Int? = null,
+    val fontId: String = "system",
+    val clockStyle: ClockStyle = ClockStyle.OUTLINE,
+) {
+    init {
+        require(iconSizePercent in 50..150) { "iconSizePercent must be in 50..150" }
+        require(fontId.isNotBlank()) { "fontId must not be blank" }
+    }
+}
+
 /** Complete lossless launcher snapshot schema, version 2. */
 data class MercuryBackupV2(
     val format: String = MERCURY_BACKUP_V2_FORMAT,
@@ -201,6 +224,7 @@ data class MercuryBackupV2(
     val searchBangs: List<BackupSearchBang> = emptyList(),
     val iconPack: BackupIconPackConfig = BackupIconPackConfig(),
     val privateSpace: BackupPrivateSpaceConfig = BackupPrivateSpaceConfig(),
+    val theme: BackupThemeConfig? = null,
 ) : MercuryBackup {
     init {
         require(format == MERCURY_BACKUP_V2_FORMAT) { "Unsupported backup format: $format" }
@@ -244,6 +268,7 @@ object MercuryBackupCodec {
             put("searchBangs", buildJsonArray { backup.searchBangs.forEach { add(searchBangJson(it)) } })
             put("iconPack", iconPackJson(backup.iconPack))
             put("privateSpace", privateSpaceJson(backup.privateSpace))
+            backup.theme?.let { put("theme", themeJson(it)) }
         }
         return json.encodeToString(JsonObject.serializer(), root)
     }
@@ -346,6 +371,7 @@ object MercuryBackupCodec {
             searchBangs = decodeSearchBangs(obj["searchBangs"].asArray()).distinctBy { it.trigger.lowercase() },
             iconPack = decodeIconPack(obj["iconPack"].asObject()),
             privateSpace = decodePrivateSpace(obj["privateSpace"].asObject()),
+            theme = obj["theme"].asObject()?.let(::decodeTheme),
         )
     }
 
@@ -474,6 +500,16 @@ object MercuryBackupCodec {
         )
     }
 
+    private fun decodeTheme(obj: JsonObject): BackupThemeConfig = BackupThemeConfig(
+        iconShape = enumOrDefault(obj.string("iconShape"), IconShape.SQUIRCLE),
+        iconSizePercent = obj.intInRange("iconSizePercent", 100, 50..150),
+        normalizeUnthemed = obj.boolean("normalizeUnthemed", true),
+        colorMode = enumOrDefault(obj.string("colorMode"), ColorMode.WALLPAPER),
+        themeColorOverride = obj.intOrNull("themeColorOverride"),
+        fontId = obj.string("fontId")?.takeIf { it.isNotBlank() } ?: "system",
+        clockStyle = enumOrDefault(obj.string("clockStyle"), ClockStyle.OUTLINE),
+    )
+
     private fun decodePrivateSpace(obj: JsonObject?): BackupPrivateSpaceConfig = BackupPrivateSpaceConfig(
         hasPrivateProfile = obj.boolean("hasPrivateProfile", false),
         isLocked = obj.boolean("isLocked", false),
@@ -556,6 +592,21 @@ object MercuryBackupCodec {
         })
         put("monochromeEnabled", iconPack.monochromeEnabled)
         put("monochromeOptOutPackages", stringArray(iconPack.monochromeOptOutPackages.sorted()))
+    }
+
+    private fun themeJson(theme: BackupThemeConfig): JsonObject = buildJsonObject {
+        put("iconShape", theme.iconShape.name)
+        put("iconSizePercent", theme.iconSizePercent)
+        put("normalizeUnthemed", theme.normalizeUnthemed)
+        put("colorMode", theme.colorMode.name)
+        val override = theme.themeColorOverride
+        if (override == null) {
+            put("themeColorOverride", JsonNull)
+        } else {
+            put("themeColorOverride", override)
+        }
+        put("fontId", theme.fontId)
+        put("clockStyle", theme.clockStyle.name)
     }
 
     private fun privateSpaceJson(privateSpace: BackupPrivateSpaceConfig): JsonObject = buildJsonObject {

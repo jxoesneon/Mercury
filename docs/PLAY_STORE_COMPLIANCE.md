@@ -20,6 +20,7 @@
 | `READ_EXTERNAL_STORAGE` (`maxSdkVersion=28`) | Optional (opt-in, Android 9 and below) | Powers local file search on pre-scoped-storage devices only. On Android 10+ (API 29+) the declaration is inert and file search is unavailable. |
 | `ACCESS_HIDDEN_PROFILES` | Normal (install-time) | Required for a home launcher to enumerate and launch apps inside Android 15+ hidden/private profiles so they can be hidden or shown correctly. Profile contents are never exfiltrated. |
 | `EXPAND_STATUS_BAR` | Normal (install-time) | Lets the downward home-screen swipe gesture expand the notification shade, matching stock-launcher behavior. It grants no read access to notifications. |
+| `INTERNET` | Opt-in by user action | Used exclusively for user-initiated typeface downloads from the google/fonts open-source repository (OFL-licensed fonts). No telemetry, analytics, or background sync; zero network traffic occurs unless the user explicitly taps a font download in Appearance settings. |
 
 ## 3. Data Safety Declaration
 - **Data collected:** None.

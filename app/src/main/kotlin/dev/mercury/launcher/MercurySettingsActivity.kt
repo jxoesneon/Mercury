@@ -37,6 +37,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +56,13 @@ import dev.mercury.launcher.core.notifications.NotificationTriageRules
 import dev.mercury.launcher.core.search.SearchBang
 import dev.mercury.launcher.domain.model.AppEntry
 import dev.mercury.launcher.domain.model.DisplayPosture
+import dev.mercury.launcher.platform.android.font.FontCatalog
+import dev.mercury.launcher.platform.android.font.FontDownloadState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import dev.mercury.launcher.domain.model.IconShape
+import dev.mercury.launcher.domain.model.ClockStyle
+import dev.mercury.launcher.domain.model.ColorMode
 import dev.mercury.launcher.domain.model.Handedness
 import dev.mercury.launcher.platform.android.DiscoveredPlugin
 import dev.mercury.launcher.platform.android.PluginDiscoveryEntry
@@ -106,10 +114,38 @@ class MercurySettingsActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = darkBars, navigationBarStyle = darkBars)
         runtime = (application as MercuryApplication).runtime
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            val settingsThemePref by runtime.store.themePreference.collectAsState()
+            val settingsSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val settingsScheme = run {
+                val r = dev.mercury.launcher.domain.theme.ThemeEngine.resolve(
+                    settingsThemePref,
+                    runtime.wallpaperManager.palette.collectAsState(initial = null).value,
+                    settingsSystemDark,
+                )
+                val base = if (r.isDark) darkColorScheme() else lightColorScheme()
+                base.copy(
+                    primary = androidx.compose.ui.graphics.Color(r.accent),
+                    onPrimary = androidx.compose.ui.graphics.Color(r.onAccent),
+                    primaryContainer = androidx.compose.ui.graphics.Color(r.accentContainer),
+                    onPrimaryContainer = androidx.compose.ui.graphics.Color(r.onAccentContainer),
+                    background = androidx.compose.ui.graphics.Color(r.background),
+                    surface = androidx.compose.ui.graphics.Color(r.surface),
+                    surfaceVariant = androidx.compose.ui.graphics.Color(r.surfaceVariant),
+                    onSurface = androidx.compose.ui.graphics.Color(r.textPrimary),
+                    onSurfaceVariant = androidx.compose.ui.graphics.Color(r.textSecondary),
+                    error = androidx.compose.ui.graphics.Color(r.error),
+                    surfaceContainer = androidx.compose.ui.graphics.Color(r.surface),
+                    surfaceContainerHigh = androidx.compose.ui.graphics.Color(r.surface),
+                    surfaceContainerHighest = androidx.compose.ui.graphics.Color(r.surfaceVariant),
+                    outline = androidx.compose.ui.graphics.Color(r.surfaceVariant),
+                    outlineVariant = androidx.compose.ui.graphics.Color(r.surfaceVariant),
+                    scrim = androidx.compose.ui.graphics.Color(0xFF000000.toInt()),
+                )
+            }
+            MaterialTheme(colorScheme = settingsScheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF0E1013),
+                    color = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
                     SettingsScreen(statusTick.intValue)
@@ -148,6 +184,8 @@ class MercurySettingsActivity : ComponentActivity() {
         val catalogApps by runtime.catalogAdapter.apps.collectAsState(initial = emptyList())
         val privateSpace by runtime.profileController.privateSpace.collectAsState()
         val usageEntries by runtime.usageDashboard.collectAsState()
+        val coroutineScope = rememberCoroutineScope()
+        val themePref by store.themePreference.collectAsState()
 
         // Refresh the usage dashboard on entry and after returning from system
         // settings (tick increments in onResume); the refresh itself runs off-main.
@@ -535,6 +573,134 @@ class MercurySettingsActivity : ComponentActivity() {
                         onAction = { store.setHidden(id, false) },
                     )
                 }
+            }
+            item { SectionDivider() }
+            // endregion
+
+            // region Appearance
+            item { SectionHeader(getString(R.string.settings_section_appearance)) }
+            item {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(getString(R.string.settings_icon_shape), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        getString(R.string.settings_icon_shape_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(IconShape.entries.size) { i ->
+                val shape = IconShape.entries[i]
+                val labelRes = when (shape) {
+                    IconShape.SQUIRCLE -> R.string.settings_shape_squircle
+                    IconShape.CIRCLE -> R.string.settings_shape_circle
+                    IconShape.ROUNDED_SQUARE -> R.string.settings_shape_rounded_square
+                    IconShape.TEARDROP -> R.string.settings_shape_teardrop
+                    IconShape.HEXAGON -> R.string.settings_shape_hexagon
+                }
+                SelectableRow(
+                    title = getString(labelRes),
+                    subtitle = null,
+                    selected = themePref.iconShape == shape,
+                    onSelect = { store.setThemePreference(themePref.copy(iconShape = shape)) },
+                )
+            }
+            item {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(
+                        text = getString(R.string.settings_icon_size) + " — " + getString(R.string.settings_icon_size_format, themePref.iconSizePercent),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Slider(
+                        value = themePref.iconSizePercent.toFloat(),
+                        onValueChange = { store.setThemePreference(themePref.copy(iconSizePercent = it.toInt())) },
+                        valueRange = 50f..150f,
+                        steps = 19,
+                    )
+                }
+            }
+            item {
+                SwitchRow(
+                    title = getString(R.string.settings_normalize_unthemed),
+                    subtitle = getString(R.string.settings_normalize_unthemed_desc),
+                    checked = themePref.normalizeUnthemed,
+                    onCheckedChange = { store.setThemePreference(themePref.copy(normalizeUnthemed = it)) },
+                )
+            }
+            item {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(getString(R.string.settings_color_mode), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            items(ColorMode.entries.size) { i ->
+                val mode = ColorMode.entries[i]
+                val labelRes = when (mode) {
+                    ColorMode.WALLPAPER -> R.string.settings_color_wallpaper
+                    ColorMode.DARK -> R.string.settings_color_dark
+                    ColorMode.LIGHT -> R.string.settings_color_light
+                }
+                SelectableRow(
+                    title = getString(labelRes),
+                    subtitle = null,
+                    selected = themePref.colorMode == mode,
+                    onSelect = { store.setThemePreference(themePref.copy(colorMode = mode)) },
+                )
+            }
+            item {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(getString(R.string.settings_clock_style), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            items(ClockStyle.entries.size) { i ->
+                val style = ClockStyle.entries[i]
+                val labelRes = when (style) {
+                    ClockStyle.OUTLINE -> R.string.settings_clock_outline
+                    ClockStyle.BOLD_CONDENSED -> R.string.settings_clock_bold
+                    ClockStyle.CLASSIC -> R.string.settings_clock_classic
+                    ClockStyle.MINIMAL -> R.string.settings_clock_minimal
+                }
+                SelectableRow(
+                    title = getString(labelRes),
+                    subtitle = null,
+                    selected = themePref.clockStyle == style,
+                    onSelect = { store.setThemePreference(themePref.copy(clockStyle = style)) },
+                )
+            }
+            item {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(getString(R.string.settings_font), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            item {
+                SelectableRow(
+                    title = getString(R.string.settings_font_system),
+                    subtitle = null,
+                    selected = themePref.fontId == "system",
+                    onSelect = { store.setThemePreference(themePref.copy(fontId = "system")) },
+                )
+            }
+            items(FontCatalog.bundledFonts.size) { i ->
+                val font = FontCatalog.bundledFonts[i]
+                SelectableRow(
+                    title = font.displayName,
+                    subtitle = font.designNotes,
+                    selected = themePref.fontId == font.fontId,
+                    onSelect = { store.setThemePreference(themePref.copy(fontId = font.fontId)) },
+                )
+            }
+            items(FontCatalog.downloadableFonts.size) { i ->
+                val font = FontCatalog.downloadableFonts[i]
+                DownloadableFontRow(
+                    font = font,
+                    selected = themePref.fontId == font.fontId,
+                    onSelect = { store.setThemePreference(themePref.copy(fontId = font.fontId)) },
+                    downloadStateFlow = runtime.fontManager.downloadState(font.fontId),
+                    onDownload = {
+                        coroutineScope.launch {
+                            runtime.fontManager.download(this@MercurySettingsActivity, font.fontId)
+                        }
+                    },
+                )
             }
             item { SectionDivider() }
             // endregion
@@ -1334,6 +1500,52 @@ class MercurySettingsActivity : ComponentActivity() {
             OutlinedButton(onClick = onAction) {
                 Text(actionLabel)
             }
+        }
+    }
+
+    /**
+     * Downloadable-font row: shows a download/retry affordance until the font is
+     * locally Ready, then behaves as a plain selectable row. Download progress and
+     * errors come from FontManager's per-font state flow.
+     */
+    @Composable
+    private fun DownloadableFontRow(
+        font: FontCatalog.DownloadableFont,
+        selected: Boolean,
+        onSelect: () -> Unit,
+        downloadStateFlow: kotlinx.coroutines.flow.StateFlow<FontDownloadState>,
+        onDownload: () -> Unit,
+    ) {
+        val state by downloadStateFlow.collectAsState()
+        when (val s = state) {
+            is FontDownloadState.Ready -> SelectableRow(
+                title = font.displayName,
+                subtitle = font.designNotes,
+                selected = selected,
+                onSelect = onSelect,
+            )
+            is FontDownloadState.Downloading -> ActionRow(
+                title = font.displayName,
+                subtitle = if (s.totalBytes > 0) {
+                    getString(R.string.settings_font_downloading) + " " + (s.bytesReceived * 100 / s.totalBytes) + "%"
+                } else {
+                    getString(R.string.settings_font_downloading)
+                },
+                actionLabel = "…",
+                onAction = {},
+            )
+            is FontDownloadState.Error -> ActionRow(
+                title = font.displayName,
+                subtitle = getString(R.string.settings_font_error_format),
+                actionLabel = getString(R.string.settings_font_download),
+                onAction = onDownload,
+            )
+            else -> ActionRow(
+                title = font.displayName,
+                subtitle = font.designNotes,
+                actionLabel = getString(R.string.settings_font_download),
+                onAction = onDownload,
+            )
         }
     }
 

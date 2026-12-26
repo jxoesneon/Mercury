@@ -43,6 +43,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -100,7 +102,9 @@ import dev.mercury.launcher.core.search.UtilityResult
 import dev.mercury.launcher.ui.AppAction
 import dev.mercury.launcher.ui.FolderAction
 import dev.mercury.launcher.ui.FolderMemberAction
+import dev.mercury.launcher.domain.theme.ThemeEngine
 import dev.mercury.launcher.ui.MercuryHomeScreen
+import dev.mercury.launcher.ui.UiTheme
 import dev.mercury.launcher.ui.MercuryHomeUiState
 import dev.mercury.launcher.ui.MercurySearchProvider
 import dev.mercury.launcher.ui.MercurySearchResult
@@ -249,7 +253,49 @@ class MainActivity : ComponentActivity() {
         runtime.widgetCoordinator.releaseUnusedWidgetIds()
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            val themePref by runtime.store.themePreference.collectAsState()
+            val themeWallpaperPalette by runtime.wallpaperManager.palette.collectAsState(initial = null)
+            val systemDark = isSystemInDarkTheme()
+            val uiTheme = remember(themePref, themeWallpaperPalette, systemDark) {
+                val r = ThemeEngine.resolve(themePref, themeWallpaperPalette, systemDark)
+                UiTheme(
+                    background = r.background,
+                    surface = r.surface,
+                    surfaceVariant = r.surfaceVariant,
+                    accent = r.accent,
+                    onAccent = r.onAccent,
+                    accentContainer = r.accentContainer,
+                    onAccentContainer = r.onAccentContainer,
+                    textPrimary = r.textPrimary,
+                    textSecondary = r.textSecondary,
+                    scrim = r.scrim,
+                    error = r.error,
+                    warn = r.warning,
+                    ok = r.success,
+                    isDark = r.isDark,
+                )
+            }
+            val baseScheme = if (uiTheme.isDark) darkColorScheme() else lightColorScheme()
+            val themedScheme = remember(baseScheme, uiTheme) {
+                baseScheme.copy(
+                    primary = androidx.compose.ui.graphics.Color(uiTheme.accent),
+                    onPrimary = androidx.compose.ui.graphics.Color(uiTheme.onAccent),
+                    primaryContainer = androidx.compose.ui.graphics.Color(uiTheme.accentContainer),
+                    onPrimaryContainer = androidx.compose.ui.graphics.Color(uiTheme.onAccentContainer),
+                    background = androidx.compose.ui.graphics.Color(uiTheme.background),
+                    surface = androidx.compose.ui.graphics.Color(uiTheme.surface),
+                    surfaceVariant = androidx.compose.ui.graphics.Color(uiTheme.surfaceVariant),
+                    onSurface = androidx.compose.ui.graphics.Color(uiTheme.textPrimary),
+                    onSurfaceVariant = androidx.compose.ui.graphics.Color(uiTheme.textSecondary),
+                    error = androidx.compose.ui.graphics.Color(uiTheme.error),
+                    surfaceContainer = androidx.compose.ui.graphics.Color(uiTheme.surface),
+                    surfaceContainerHigh = androidx.compose.ui.graphics.Color(uiTheme.surface),
+                    surfaceContainerHighest = androidx.compose.ui.graphics.Color(uiTheme.surfaceVariant),
+                    outline = androidx.compose.ui.graphics.Color(uiTheme.surfaceVariant),
+                    outlineVariant = androidx.compose.ui.graphics.Color(uiTheme.surfaceVariant),
+                )
+            }
+            MaterialTheme(colorScheme = themedScheme) {
                 val apps by catalogAdapter.apps.collectAsState(initial = emptyList())
                 val catalogTick by catalogAdapter.catalogRevision.collectAsState(initial = 0L)
                 LaunchedEffect(catalogTick) {
@@ -284,6 +330,14 @@ class MainActivity : ComponentActivity() {
                 val pluginWeather by runtime.pluginController.weather.collectAsState()
                 val mediaControl by runtime.mediaControls.collectAsState()
                 val pinnedShortcuts by runtime.store.pinnedShortcuts.collectAsState()
+                val fontDownloadState by runtime.fontManager.downloadState(themePref.fontId)
+                    .collectAsState()
+                val clockTypeface by produceState<android.graphics.Typeface?>(
+                    null, themePref.fontId, fontDownloadState,
+                ) {
+                    value = runtime.fontManager.resolve(this@MainActivity, themePref.fontId)
+                }
+
 
                 var query by homeQueryState
                 var extraDocs by remember { mutableStateOf<Map<String, LocalSearchDocument>>(emptyMap()) }
@@ -711,6 +765,11 @@ class MainActivity : ComponentActivity() {
                     ),
                     widgetViews = widgetViews,
                     listState = listState,
+                    theme = uiTheme,
+                    clockStyle = themePref.clockStyle,
+                    clockTypeface = clockTypeface,
+                    iconSizeScale = themePref.iconSizePercent / 100f,
+                    iconShape = themePref.iconShape,
                     // The system draws the wallpaper (windowShowWallpaper); the
                     // surface only paints the translucent scrim over it.
                     showsSystemWallpaper = true,
@@ -1030,7 +1089,7 @@ class MainActivity : ComponentActivity() {
 
                 // Home consumes back: clear search, then close the open folder;
                 // with neither active the press is swallowed (never finish).
-                val darkBarIcons = wallpaperPalette?.supportsDarkText == true
+                val darkBarIcons = !uiTheme.isDark
                 LaunchedEffect(darkBarIcons) {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = darkBarIcons
@@ -1092,6 +1151,7 @@ class MainActivity : ComponentActivity() {
                     AppPopupSheet(
                         app = app,
                         icon = appIcons[app.key.toCanonicalId()],
+                        iconSizeScale = themePref.iconSizePercent / 100f,
                         notifications = inlineNotifications[
                             app.key.packageName + "#" + app.key.profileType.name,
                         ].orEmpty(),
@@ -1456,6 +1516,7 @@ private fun AppPopupSheet(
     onAppInfo: () -> Unit,
     onUninstall: () -> Unit = {},
     onUninstallEnabled: Boolean = true,
+    iconSizeScale: Float = 1f,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1472,7 +1533,7 @@ private fun AppPopupSheet(
                         bitmap = icon,
                         contentDescription = null,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size((40 * iconSizeScale).dp)
                             .clip(RoundedCornerShape(10.dp)),
                         contentScale = ContentScale.Fit,
                     )

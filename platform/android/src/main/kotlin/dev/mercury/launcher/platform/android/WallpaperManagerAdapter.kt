@@ -86,7 +86,7 @@ class AndroidWallpaperManagerAdapter(
 
     companion object {
         val DEFAULT_PALETTE = WallpaperPalette(
-            primaryArgb = 0xFF1A1C1E.toInt(),
+            primaryArgb = 0xFF63D8EC.toInt(),
             secondaryArgb = 0xFF2E3236.toInt(),
             tertiaryArgb = 0xFF4F8FF7.toInt(),
             supportsDarkText = false,

@@ -16,6 +16,10 @@ import dev.mercury.launcher.domain.model.Handedness
 import dev.mercury.launcher.domain.model.HomeConfiguration
 import dev.mercury.launcher.domain.model.IconOverridePreference
 import dev.mercury.launcher.domain.model.IconPackPreference
+import dev.mercury.launcher.domain.model.ThemePreference
+import dev.mercury.launcher.domain.model.IconShape
+import dev.mercury.launcher.domain.model.ClockStyle
+import dev.mercury.launcher.domain.model.ColorMode
 import dev.mercury.launcher.domain.model.LauncherPreferences
 import dev.mercury.launcher.domain.model.NotificationRulesPreference
 import dev.mercury.launcher.domain.model.PinnedShortcutEntry
@@ -381,6 +385,46 @@ class LauncherStateStore(context: Context) {
         prefs.edit().putBoolean(KEY_MONOCHROME_ICONS, enabled).apply()
     }
 
+    // region Theme
+    private val _themePreference = MutableStateFlow(loadThemePreference())
+    val themePreference: StateFlow<ThemePreference> = _themePreference.asStateFlow()
+
+    fun setThemePreference(theme: ThemePreference) {
+        _themePreference.value = theme
+        val obj = JSONObject()
+            .put("iconShape", theme.iconShape.name)
+            .put("iconSizePercent", theme.iconSizePercent)
+            .put("normalizeUnthemed", theme.normalizeUnthemed)
+            .put("colorMode", theme.colorMode.name)
+            .put("fontId", theme.fontId)
+            .put("clockStyle", theme.clockStyle.name)
+        theme.themeColorOverride?.let { obj.put("themeColorOverride", it) }
+        prefs.edit().putString(KEY_THEME, obj.toString()).apply()
+    }
+
+    private fun loadThemePreference(): ThemePreference {
+        val raw = prefs.getString(KEY_THEME, null) ?: return ThemePreference()
+        return runCatching {
+            val obj = JSONObject(raw)
+            ThemePreference(
+                iconShape = obj.optString("iconShape").let { n ->
+                    IconShape.entries.firstOrNull { it.name == n } ?: IconShape.SQUIRCLE
+                },
+                iconSizePercent = obj.optInt("iconSizePercent", 100),
+                normalizeUnthemed = obj.optBoolean("normalizeUnthemed", true),
+                colorMode = obj.optString("colorMode").let { n ->
+                    ColorMode.entries.firstOrNull { it.name == n } ?: ColorMode.WALLPAPER
+                },
+                themeColorOverride = if (obj.has("themeColorOverride")) obj.getInt("themeColorOverride") else null,
+                fontId = obj.optString("fontId").ifBlank { "system" },
+                clockStyle = obj.optString("clockStyle").let { n ->
+                    ClockStyle.entries.firstOrNull { it.name == n } ?: ClockStyle.OUTLINE
+                },
+            )
+        }.getOrDefault(ThemePreference())
+    }
+    // endregion
+
     // region Pinned shortcuts (system pin-shortcut confirmations)
     private val _pinnedShortcuts = MutableStateFlow(loadPinnedShortcuts())
     val pinnedShortcuts: StateFlow<List<PinnedShortcutEntry>> = _pinnedShortcuts.asStateFlow()
@@ -533,6 +577,7 @@ class LauncherStateStore(context: Context) {
             },
         )
         applyIconPackPreferences(preferences.iconPack)
+        preferences.theme?.let { setThemePreference(it) }
         applyImportedProfiles(preferences)
     }
 
@@ -641,6 +686,7 @@ class LauncherStateStore(context: Context) {
                 monochromeEnabled = _monochromeIcons.value,
                 monochromeOptOutPackages = _monochromeOptOuts.value,
             ),
+            theme = _themePreference.value,
             activeProfileId = _activeProfileId.value ?: _profiles.value.firstOrNull()?.id ?: "default",
             activePosture = currentPosture,
             profiles = _profiles.value.mapNotNull { it.toContextProfileConfig() },
@@ -893,6 +939,7 @@ class LauncherStateStore(context: Context) {
         private const val KEY_WELLBEING = "wellbeing_policy"
         private const val KEY_BANGS = "search_bangs"
         private const val KEY_PROFILES = "context_profiles"
+        private const val KEY_THEME = "theme_preference"
         private const val KEY_ACTIVE_PROFILE = "active_profile_id"
         private const val KEY_LAUNCH_STATS = "launch_stats"
         private const val KEY_ICON_PACK = "active_icon_pack"

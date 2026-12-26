@@ -36,6 +36,7 @@ import dev.mercury.launcher.platform.android.LauncherAppsCatalogAdapter
 import dev.mercury.launcher.platform.android.LocalSearchAggregator
 import dev.mercury.launcher.platform.android.NotificationBridge as PlatformNotificationBridge
 import dev.mercury.launcher.platform.android.PlatformIconLoader
+import dev.mercury.launcher.platform.android.font.FontManager
 import dev.mercury.launcher.platform.android.SystemClockAdapter
 import dev.mercury.launcher.receivers.SystemStateReceiver
 import java.util.Date
@@ -71,7 +72,18 @@ class MercuryRuntime(appContext: Context) {
     val usageStatsAdapter = AndroidUsageStatsAdapter(context, clock)
     val wallpaperManager = AndroidWallpaperManagerAdapter(context)
     val iconLoader = PlatformIconLoader(context)
+
+    /** Typography engine: bundled + downloadable font resolution. */
+    val fontManager = FontManager()
     val localSearch = LocalSearchAggregator()
+
+    /**
+     * Cross-refresh cache of final normalized icon bitmaps keyed by canonical
+     * id. Invalidated wholesale when icon-shaping inputs change (pack,
+     * overrides, monochrome, theme) and per-package on package events; app
+     * updates fire package-replaced events, keeping entries honest.
+     */
+    private val normalizedIconCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
 
     private val _iconBitmaps = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
 
@@ -429,9 +441,13 @@ class MercuryRuntime(appContext: Context) {
                 store.activeIconPack,
                 store.iconOverrides,
                 store.monochromeIcons,
-            ) { pack, overrides, mono -> Triple(pack, overrides, mono) }
+                store.themePreference,
+            ) { pack, overrides, mono, theme -> arrayOf(pack, overrides, mono, theme) }
                 .drop(1)
-                .collect { refreshCatalog() }
+                .collect {
+                    normalizedIconCache.clear()
+                    refreshCatalog()
+                }
         }
         // Keep the digest-count glance chip in sync and (re)schedule the digest
         // flush alarm at the engine's next due epoch — covers process restarts
@@ -533,6 +549,7 @@ class MercuryRuntime(appContext: Context) {
         if (packageName.isBlank()) return
         runCatching { iconLoader.evictPackage(packageName) }
         requestCatalogRefresh()
+        normalizedIconCache.keys.removeIf { it.startsWith("$packageName/") }
     }
 
     private var iconsJob: Job? = null
@@ -567,6 +584,8 @@ class MercuryRuntime(appContext: Context) {
                 }
             }
 
+            val theme = store.themePreference.value
+            val cache = normalizedIconCache
             val map = HashMap<String, ImageBitmap>(entries.size)
             for (entry in entries) {
                 ensureActive()
@@ -583,6 +602,8 @@ class MercuryRuntime(appContext: Context) {
                     activePack = packIndex,
                     overrides = overrides,
                     preferMonochrome = preferMonochrome,
+                    shape = theme.iconShape,
+                    normalizeUnthemed = theme.normalizeUnthemed,
                 )
                 val drawable = when (resolved) {
                     is AppIconResult.DefaultIcon -> resolved.drawable
@@ -591,7 +612,16 @@ class MercuryRuntime(appContext: Context) {
                     // PackIconUnavailable / Monogram: fall back to the platform icon.
                     else -> default
                 } ?: continue
-                drawableToBitmap(drawable)?.let { map[entry.key.toCanonicalId()] = it }
+                val cid = entry.key.toCanonicalId()
+                val cached = cache[cid]
+                if (cached != null) {
+                    map[cid] = cached
+                } else {
+                    drawableToBitmap(drawable)?.let {
+                        map[cid] = it
+                        cache[cid] = it
+                    }
+                }
             }
             _iconBitmaps.value = map
         }

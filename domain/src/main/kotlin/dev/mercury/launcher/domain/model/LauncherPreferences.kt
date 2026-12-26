@@ -129,10 +129,80 @@ data class LauncherPreferences(
     val activePosture: DisplayPosture = DisplayPosture.PHONE_PORTRAIT,
     val privateSpace: PrivateSpacePreference = PrivateSpacePreference(),
     val profiles: List<ContextProfileConfig> = emptyList(),
+    /**
+     * Theme config, or null when the backup/source carries no theme
+     * information — importers must not overwrite the user's current theme
+     * with defaults in that case. Mercury-authored exports always set this.
+     */
+    val theme: ThemePreference? = null,
 ) {
     init {
         require(activeProfileId.isNotBlank()) { "activeProfileId must not be blank" }
         val triggers = searchBangs.map { it.trigger.lowercase() }
         require(triggers.size == triggers.toSet().size) { "searchBang triggers must be unique" }
+    }
+}
+
+/** Shape every launcher icon is normalized onto, Niagara-style. */
+enum class IconShape {
+    SQUIRCLE,
+    CIRCLE,
+    ROUNDED_SQUARE,
+    TEARDROP,
+    HEXAGON,
+}
+
+/** Digital clock face variants for the home top area. */
+enum class ClockStyle {
+    /** Thin geometric outline digits — Mercury's original face. */
+    OUTLINE,
+
+    /** Heavy condensed digits — Niagara's signature face. */
+    BOLD_CONDENSED,
+
+    /** Regular-weight modern digits. */
+    CLASSIC,
+
+    /** Small uppercase time text, minimal presence. */
+    MINIMAL,
+}
+
+/** Color theme provenance. */
+enum class ColorMode {
+    /** Follow wallpaper-derived palette (Material You style). */
+    WALLPAPER,
+
+    /** Fixed neutral dark theme. */
+    DARK,
+
+    /** Fixed neutral light theme. */
+    LIGHT,
+}
+
+/**
+ * Theme and icon-appearance configuration — the user-facing "look" of the
+ * launcher. Persisted via the store and the backup schema.
+ *
+ * @param iconShape shape every icon is normalized onto
+ * @param iconSizePercent scale of icons relative to the row, 50..150
+ * @param normalizeUnthemed when true, icons with no pack coverage are
+ *   reshaped onto a generated shaped backplate instead of shown raw
+ * @param colorMode accent/palette provenance
+ * @param themeColorOverride ARGB accent overriding the wallpaper-derived one
+ * @param fontId typeface selection: "system", "bundled:<name>", or "dl:<name>"
+ * @param clockStyle home clock face
+ */
+data class ThemePreference(
+    val iconShape: IconShape = IconShape.SQUIRCLE,
+    val iconSizePercent: Int = 100,
+    val normalizeUnthemed: Boolean = true,
+    val colorMode: ColorMode = ColorMode.WALLPAPER,
+    val themeColorOverride: Int? = null,
+    val fontId: String = "system",
+    val clockStyle: ClockStyle = ClockStyle.OUTLINE,
+) {
+    init {
+        require(iconSizePercent in 50..150) { "iconSizePercent must be in 50..150" }
+        require(fontId.isNotBlank()) { "fontId must not be blank" }
     }
 }

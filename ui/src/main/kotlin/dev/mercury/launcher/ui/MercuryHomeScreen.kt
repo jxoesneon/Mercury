@@ -2,6 +2,7 @@ package dev.mercury.launcher.ui
 
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetProviderInfo
+import android.graphics.Typeface
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -53,6 +54,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -66,6 +68,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.foundation.shape.GenericShape
+import dev.mercury.launcher.domain.model.IconShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -107,6 +113,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -121,6 +128,7 @@ import dev.mercury.launcher.core.physics.WavePhysicsEngine
 import dev.mercury.launcher.core.search.UtilityResult
 import dev.mercury.launcher.domain.model.AppEntry
 import dev.mercury.launcher.domain.model.AppKey
+import dev.mercury.launcher.domain.model.ClockStyle
 import dev.mercury.launcher.domain.model.Handedness
 import dev.mercury.launcher.domain.model.NotificationItem
 import dev.mercury.launcher.domain.model.NotificationPriority
@@ -331,7 +339,7 @@ data class ProfileRowLabels(
     val action: String,
 )
 
-private class HomeColors(
+internal class HomeColors(
     val textPrimary: Color,
     val textSecondary: Color,
     val textFaint: Color,
@@ -339,6 +347,10 @@ private class HomeColors(
     val scrim: Color,
     val cardBackground: Color,
     val outline: Color,
+    /** Unread-badge fill; themed to the resolved accent when a theme applies. */
+    val badge: Color = Color(0xFFC5424E),
+    /** Content color on top of [badge]. */
+    val onBadge: Color = Color.White,
 )
 
 @Composable
@@ -371,6 +383,32 @@ private fun rememberHomeColors(
         }
     }
 }
+
+/**
+ * Layers a resolved [UiTheme] over the wallpaper-derived [HomeColors]. Every
+ * hardcoded color the theme knows about is replaced; [HomeColors.textFaint]
+ * and [HomeColors.outline] — which have no flat-theme counterpart — derive
+ * from the theme's secondary text and variant surface so they stay consistent
+ * with the override. Null [theme] returns [base] unchanged, keeping the
+ * legacy wallpaper-palette behavior byte-identical.
+ */
+internal fun applyThemeOverride(base: HomeColors, theme: UiTheme?): HomeColors {
+    if (theme == null) return base
+    return HomeColors(
+        textPrimary = Color(theme.textPrimary),
+        textSecondary = Color(theme.textSecondary),
+        textFaint = Color(theme.textSecondary).copy(alpha = 0.53f),
+        accent = Color(theme.accent),
+        scrim = Color(theme.scrim),
+        cardBackground = Color(theme.surface),
+        outline = Color(theme.surfaceVariant),
+        badge = Color(theme.accent),
+        onBadge = Color(theme.onAccent),
+    )
+}
+
+/** Provides the selected launcher icon shape to deep fallback renderers. */
+val LocalIconShape = compositionLocalOf<IconShape?> { null }
 
 @Composable
 fun MercuryHomeScreen(
@@ -488,9 +526,34 @@ fun MercuryHomeScreen(
      * preview text rows are suppressed entirely.
      */
     minimalBadgesOnly: Boolean = false,
+    /**
+     * Resolved theme override. When non-null it replaces every hardcoded
+     * color: scrims, text, search-bar surfaces, the alphabet rail accent,
+     * popup/sheet surfaces and badge accents. Null keeps the legacy
+     * wallpaper-palette behavior byte-identical. See [UiTheme] for the
+     * domain `ResolvedTheme` mapping seam.
+     */
+    theme: UiTheme? = null,
+    /** Home clock face; defaults to the original thin-outline rendering. */
+    clockStyle: ClockStyle = ClockStyle.OUTLINE,
+    /**
+     * Typeface backing the clock faces (e.g. bebas-neue / manrope bold for
+     * [ClockStyle.BOLD_CONDENSED]); null uses the system default typeface.
+     */
+    clockTypeface: Typeface? = null,
+    /**
+     * Icon size multiplier threaded to every icon render site (favorites,
+     * app rows, folder members, pinned shortcuts, search extras). The
+     * integrator passes `ThemePreference.iconSizePercent / 100f`.
+     */
+    iconSizeScale: Float = 1f,
+    /** Shape applied to monogram fallbacks (bitmaps arrive pre-shaped). */
+    iconShape: IconShape? = null,
 ) {
     val hasWallpaper = wallpaper != null || showsSystemWallpaper
-    val colors = rememberHomeColors(state.wallpaperPalette, hasWallpaper)
+    val baseColors = rememberHomeColors(state.wallpaperPalette, hasWallpaper)
+    val colors = remember(baseColors, theme) { applyThemeOverride(baseColors, theme) }
+    val iconScale = coerceIconSizeScale(iconSizeScale)
     val scope = rememberCoroutineScope()
     var scrubBucket by remember { mutableStateOf<Char?>(null) }
     var notificationDigestVisible by remember { mutableStateOf(false) }
@@ -618,6 +681,7 @@ fun MercuryHomeScreen(
     val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
     val currentOnSwipeDown by rememberUpdatedState(onSwipeDown)
 
+    CompositionLocalProvider(LocalIconShape provides iconShape) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -679,6 +743,8 @@ fun MercuryHomeScreen(
                 onClockDoubleTap = onClockDoubleTap,
                 onClockTap = onClockTap,
                 onDateTap = onDateTap,
+                clockStyle = clockStyle,
+                clockTypeface = clockTypeface,
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -731,11 +797,13 @@ fun MercuryHomeScreen(
                                 onUnarchive = { onUnarchiveApp(row.app) },
                                 archivedLabel = state.archivedLabel,
                                 minimalBadgesOnly = minimalBadgesOnly,
+                                iconSizeScale = iconScale,
                             )
                             is MercurySearchRow.Extra -> ExtraSearchResultRow(
                                 result = row.result,
                                 colors = colors,
                                 onClick = { onLaunchSearchResult(row.result) },
+                                iconSizeScale = iconScale,
                             )
                         }
                     }
@@ -804,6 +872,7 @@ fun MercuryHomeScreen(
                                         colors = colors,
                                         onLaunch = onLaunchPinnedShortcut,
                                         onUnpin = onUnpinShortcut,
+                                        iconSizeScale = iconScale,
                                     )
                                 }
                             }
@@ -873,6 +942,7 @@ fun MercuryHomeScreen(
                                 onUnarchive = { onUnarchiveApp(row.app) },
                                 archivedLabel = state.archivedLabel,
                                 minimalBadgesOnly = minimalBadgesOnly,
+                                iconSizeScale = iconScale,
                             )
                             is HomeRow.SectionAppChunkRow -> Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -904,6 +974,7 @@ fun MercuryHomeScreen(
                                             onUnarchive = { onUnarchiveApp(app) },
                                             archivedLabel = state.archivedLabel,
                                             minimalBadgesOnly = minimalBadgesOnly,
+                                            iconSizeScale = iconScale,
                                         )
                                     }
                                 }
@@ -935,6 +1006,7 @@ fun MercuryHomeScreen(
                                 onUnarchive = { onUnarchiveApp(row.app) },
                                 archivedLabel = state.archivedLabel,
                                 minimalBadgesOnly = minimalBadgesOnly,
+                                iconSizeScale = iconScale,
                             )
                             is HomeRow.FolderRow -> PopupFolderRow(
                                 folder = row.folder,
@@ -955,6 +1027,7 @@ fun MercuryHomeScreen(
                                 },
                                 folderWidgetViews = folderWidgetViews,
                                 onRemoveWidget = onRemoveWidget,
+                                iconSizeScale = iconScale,
                             )
                         }
                     }
@@ -1037,6 +1110,7 @@ fun MercuryHomeScreen(
             }
         }
     }
+    }
 
     if (notificationDigestVisible) {
         NotificationDigestSheet(
@@ -1045,6 +1119,7 @@ fun MercuryHomeScreen(
             onDismissNotification = onDismissNotification,
             onOpenNotificationAccess = onOpenNotificationAccess,
             onDismiss = { notificationDigestVisible = false },
+            theme = theme,
         )
     }
 }
@@ -1384,8 +1459,18 @@ fun NotificationDigestSheet(
     onDismissNotification: (NotificationItem) -> Unit,
     onDismiss: () -> Unit,
     onOpenNotificationAccess: (() -> Unit)? = null,
+    /** Resolved theme override for the sheet surface and text colors. */
+    theme: UiTheme? = null,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetSurface = theme?.let { Color(it.surface) } ?: BottomSheetDefaults.ContainerColor
+    val sheetOnSurface = theme?.let { Color(it.textPrimary) } ?: MaterialTheme.colorScheme.onSurface
+    val sheetOnSurfaceVariant = theme?.let { Color(it.textSecondary) }
+        ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val sheetAccent = theme?.let { Color(it.accent) } ?: MaterialTheme.colorScheme.primary
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetSurface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1397,14 +1482,14 @@ fun NotificationDigestSheet(
                 text = "Notifications",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = sheetOnSurface,
             )
             Spacer(modifier = Modifier.height(12.dp))
             if (notifications.isEmpty()) {
                 Text(
                     text = "No notifications",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                 )
             } else {
                 groupNotificationsByUrgency(notifications).forEach { (bucket, items) ->
@@ -1412,7 +1497,7 @@ fun NotificationDigestSheet(
                         text = notificationUrgencyLabel(bucket),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = sheetAccent,
                         modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                     )
                     items.forEach { item ->
@@ -1428,14 +1513,14 @@ fun NotificationDigestSheet(
                                 Text(
                                     text = item.title.ifBlank { item.packageName },
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = sheetOnSurface,
                                     maxLines = 1,
                                 )
                                 if (item.text.isNotBlank()) {
                                     Text(
                                         text = item.text,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = sheetOnSurfaceVariant,
                                         maxLines = 2,
                                     )
                                 }
@@ -1483,8 +1568,20 @@ fun <Shortcut> AppPopupSheet(
     onDismiss: () -> Unit,
     shortcutLabel: (Shortcut) -> String = { it.toString() },
     onUninstall: () -> Unit = {},
+    /** Resolved theme override for the sheet surface and text colors. */
+    theme: UiTheme? = null,
+    /** Icon size multiplier for the header app icon. */
+    iconSizeScale: Float = 1f,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetSurface = theme?.let { Color(it.surface) } ?: BottomSheetDefaults.ContainerColor
+    val sheetOnSurface = theme?.let { Color(it.textPrimary) } ?: MaterialTheme.colorScheme.onSurface
+    val sheetOnSurfaceVariant = theme?.let { Color(it.textSecondary) }
+        ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val popupIconSize = 40.dp * coerceIconSizeScale(iconSizeScale)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = sheetSurface,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1498,15 +1595,15 @@ fun <Shortcut> AppPopupSheet(
                         bitmap = icon,
                         contentDescription = null,
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp)),
+                            .size(popupIconSize)
+                            .clip(RoundedCornerShape(popupIconSize / 4)),
                         contentScale = ContentScale.Fit,
                     )
                 } else {
                     Monogram(
                         label = app.effectiveLabel,
                         seed = app.key.toCanonicalId(),
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(popupIconSize),
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
@@ -1515,13 +1612,13 @@ fun <Shortcut> AppPopupSheet(
                         text = app.effectiveLabel,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = sheetOnSurface,
                         maxLines = 1,
                     )
                     Text(
                         text = app.key.packageName,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = sheetOnSurfaceVariant,
                         maxLines = 1,
                     )
                 }
@@ -1532,13 +1629,13 @@ fun <Shortcut> AppPopupSheet(
                 text = "Notifications",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = sheetOnSurface,
             )
             if (notifications.isEmpty()) {
                 Text(
                     text = "No notifications",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
             } else {
@@ -1553,13 +1650,13 @@ fun <Shortcut> AppPopupSheet(
                         Text(
                             text = item.title,
                             style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = sheetOnSurface,
                             maxLines = 1,
                         )
                         Text(
                             text = item.text,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = sheetOnSurfaceVariant,
                             maxLines = 2,
                         )
                     }
@@ -1571,32 +1668,32 @@ fun <Shortcut> AppPopupSheet(
                 text = "Shortcuts",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = sheetOnSurface,
             )
             when {
                 !defaultLauncher -> Text(
                     text = "Set Mercury as the home app to use shortcuts",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
                 shortcutsLoading -> Text(
                     text = "Loading shortcuts…",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
                 shortcuts.isEmpty() -> Text(
                     text = "No shortcuts",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = sheetOnSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
                 else -> shortcuts.forEach { shortcut ->
                     Text(
                         text = shortcutLabel(shortcut),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = sheetOnSurface,
                         maxLines = 1,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1714,7 +1811,10 @@ private fun PinnedShortcutRow(
     colors: HomeColors,
     onLaunch: (String) -> Unit,
     onUnpin: (String) -> Unit,
+    /** Icon size multiplier for the shortcut chip icons. */
+    iconSizeScale: Float = 1f,
 ) {
+    val chipIconSize = 20.dp * coerceIconSizeScale(iconSizeScale)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1742,15 +1842,15 @@ private fun PinnedShortcutRow(
                         bitmap = shortcut.icon,
                         contentDescription = null,
                         modifier = Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(5.dp)),
+                            .size(chipIconSize)
+                            .clip(RoundedCornerShape(chipIconSize / 4)),
                         contentScale = ContentScale.Fit,
                     )
                 } else {
                     Monogram(
                         label = shortcut.label.ifBlank { shortcut.packageName },
                         seed = shortcut.id,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(chipIconSize),
                     )
                 }
                 Spacer(modifier = Modifier.width(7.dp))
@@ -1781,12 +1881,19 @@ private fun AtAGlanceHeader(
     onClockDoubleTap: (() -> Unit)?,
     onClockTap: () -> Unit = {},
     onDateTap: () -> Unit = {},
+    /** Clock face variant; [ClockStyle.OUTLINE] is the original rendering. */
+    clockStyle: ClockStyle = ClockStyle.OUTLINE,
+    /** Injected typeface for the clock faces; null = system default. */
+    clockTypeface: Typeface? = null,
 ) {
     val strokeWidth = with(LocalDensity.current) { 1.6.dp.toPx() }
+    val clockFontFamily = remember(clockTypeface) {
+        clockTypeface?.let { FontFamily(it) } ?: FontFamily.Default
+    }
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = clockLabel,
+                text = clockLabelForStyle(clockLabel, clockStyle),
                 modifier = Modifier.pointerInput(Unit) {
                     // Single taps fire the clock callback; a double tap still
                     // wins the lock gesture (detectTapGestures prefers the
@@ -1800,25 +1907,68 @@ private fun AtAGlanceHeader(
                         },
                     )
                 },
-                style = MaterialTheme.typography.displayLarge.copy(
-                    fontSize = 72.sp,
-                    fontWeight = FontWeight.Light,
-                    drawStyle = Stroke(width = strokeWidth, join = StrokeJoin.Round),
-                ),
+                style = when (clockStyle) {
+                    // Thin geometric outline digits — Mercury's original face.
+                    ClockStyle.OUTLINE -> MaterialTheme.typography.displayLarge.copy(
+                        fontSize = 72.sp,
+                        fontWeight = FontWeight.Light,
+                        drawStyle = Stroke(width = strokeWidth, join = StrokeJoin.Round),
+                    )
+                    // Heavy condensed digits — Niagara's signature face. Solid
+                    // fill at very large size with tight letter spacing; the
+                    // injected typeface (bebas-neue / manrope bold) carries
+                    // the condensed cut when the integrator supplies one.
+                    ClockStyle.BOLD_CONDENSED -> MaterialTheme.typography.displayLarge.copy(
+                        fontFamily = clockFontFamily,
+                        fontSize = 88.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-1.5).sp,
+                    )
+                    // Regular-weight modern digits, solid fill.
+                    ClockStyle.CLASSIC -> MaterialTheme.typography.displayLarge.copy(
+                        fontFamily = clockFontFamily,
+                        fontSize = 64.sp,
+                        fontWeight = FontWeight.Normal,
+                    )
+                    // Small uppercase time text, minimal presence.
+                    ClockStyle.MINIMAL -> MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = clockFontFamily,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 2.sp,
+                    )
+                },
                 color = colors.textPrimary,
             )
+            val subtitleStyle = when (clockStyle) {
+                // Light tracked caps to match the small-caps clock presence.
+                ClockStyle.MINIMAL -> MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.5.sp,
+                )
+                // Heavier date line so it holds up next to the heavy digits.
+                ClockStyle.BOLD_CONDENSED -> MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = clockFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                else -> MaterialTheme.typography.bodyMedium
+            }
             Text(
-                text = subtitle,
+                text = glanceLabelForStyle(subtitle, clockStyle),
                 modifier = Modifier.pointerInput(Unit) {
                     detectTapGestures(onTap = { onDateTap() })
                 },
-                style = MaterialTheme.typography.bodyMedium,
+                style = subtitleStyle,
                 color = colors.textSecondary,
             )
             accessoryLabels.forEach { label ->
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = glanceLabelForStyle(label, clockStyle),
+                    style = if (clockStyle == ClockStyle.MINIMAL) {
+                        MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp)
+                    } else {
+                        MaterialTheme.typography.labelMedium
+                    },
                     color = colors.textSecondary,
                 )
             }
@@ -2062,6 +2212,8 @@ private fun AppListRow(
     reorderLazyBaseIndex: Int = 0,
     /** Suppress inline notification preview text rows; badges still show. */
     minimalBadgesOnly: Boolean = false,
+    /** Icon size multiplier (ThemePreference.iconSizePercent / 100f). */
+    iconSizeScale: Float = 1f,
 ) {
     // Sensitive-redacted payloads never reach the UI; filter again here so a
     // caller that forgets cannot leak them. Minimal-badge mode suppresses the
@@ -2410,7 +2562,7 @@ private fun AppListRow(
             badgeCount = badgeCount,
             profileType = app.key.profileType,
             colors = colors,
-            size = 40.dp,
+            size = 40.dp * coerceIconSizeScale(iconSizeScale),
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -2814,26 +2966,65 @@ private fun AppIconBox(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .size(16.dp)
-                    .background(Color(0xFFC5424E), CircleShape),
+                    .background(colors.badge, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = if (badgeCount > 9) "9+" else badgeCount.toString(),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = Color.White,
+                    color = colors.onBadge,
                 )
             }
         }
     }
 }
 
+/**
+ * Compose-shape mirror of the platform icon geometry for monogram fallbacks.
+ * Squircle uses the same superellipse exponent (4.5) as IconShapeGeometry.
+ */
+private fun monogramClipShape(iconShape: IconShape?): androidx.compose.ui.graphics.Shape = when (iconShape) {
+    null, IconShape.ROUNDED_SQUARE -> RoundedCornerShape(10.dp)
+    IconShape.CIRCLE -> CircleShape
+    IconShape.TEARDROP -> RoundedCornerShape(topStart = 0.dp, topEnd = 10.dp, bottomEnd = 10.dp, bottomStart = 10.dp)
+    IconShape.SQUIRCLE -> GenericShape { size, _ ->
+        val n = 4.5f
+        val exp = 2f / n
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val steps = 90
+        for (i in 0..steps) {
+            val theta = (i * 2.0 * Math.PI / steps)
+            val cosT = Math.cos(theta)
+            val sinT = Math.sin(theta)
+            val x = cx + cx * Math.signum(cosT).toFloat() * Math.pow(Math.abs(cosT), exp.toDouble()).toFloat()
+            val y = cy + cy * Math.signum(sinT).toFloat() * Math.pow(Math.abs(sinT), exp.toDouble()).toFloat()
+            if (i == 0) moveTo(x, y) else lineTo(x, y)
+        }
+        close()
+    }
+    IconShape.HEXAGON -> GenericShape { size, _ ->
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val r = size.width / 2f
+        for (i in 0..6) {
+            val theta = Math.toRadians((60.0 * i) - 30.0)
+            val x = cx + (r * Math.cos(theta)).toFloat()
+            val y = cy + (r * Math.sin(theta)).toFloat()
+            if (i == 0) moveTo(x, y) else lineTo(x, y)
+        }
+        close()
+    }
+}
+
 @Composable
 private fun Monogram(label: String, seed: String, modifier: Modifier = Modifier) {
     val hue = (seed.hashCode() and 0x7FFFFFFF) % 360
+    val clipShape = monogramClipShape(LocalIconShape.current)
     Box(
         modifier = modifier.background(
             brush = SolidColor(Color.hsv(hue.toFloat(), 0.45f, 0.45f)),
-            shape = RoundedCornerShape(10.dp),
+            shape = clipShape,
         ),
         contentAlignment = Alignment.Center,
     ) {
@@ -2884,6 +3075,8 @@ private fun PopupFolderRow(
     onFolderMemberAction: (String, FolderMemberAction) -> Unit = { _, _ -> },
     folderWidgetViews: Map<Int, View> = emptyMap(),
     onRemoveWidget: (Int) -> Unit = {},
+    /** Icon size multiplier for the preview tile and member grid icons. */
+    iconSizeScale: Float = 1f,
 ) {
     val folderInfo = buildList {
         add("${folder.appKeys.size} apps")
@@ -2923,6 +3116,7 @@ private fun PopupFolderRow(
                 appsById = appsById,
                 appIcons = appIcons,
                 colors = colors,
+                iconSizeScale = iconSizeScale,
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -2979,7 +3173,7 @@ private fun PopupFolderRow(
                                     badgeCount = 0,
                                     profileType = member?.key?.profileType ?: ProfileType.PERSONAL,
                                     colors = colors,
-                                    size = 40.dp,
+                                    size = 40.dp * coerceIconSizeScale(iconSizeScale),
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -3118,10 +3312,11 @@ private fun FolderPreviewIcon(
     appsById: Map<String, AppEntry>,
     appIcons: Map<String, ImageBitmap>,
     colors: HomeColors,
+    iconSizeScale: Float = 1f,
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(40.dp * coerceIconSizeScale(iconSizeScale))
             .background(colors.scrim, RoundedCornerShape(10.dp))
             .border(1.dp, colors.outline, RoundedCornerShape(10.dp))
             .padding(4.dp),
@@ -3549,6 +3744,8 @@ private fun ExtraSearchResultRow(
     result: MercurySearchResult,
     colors: HomeColors,
     onClick: () -> Unit,
+    /** Icon size multiplier for the result icon. */
+    iconSizeScale: Float = 1f,
 ) {
     Row(
         modifier = Modifier
@@ -3561,7 +3758,7 @@ private fun ExtraSearchResultRow(
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(40.dp)) {
+        Box(modifier = Modifier.size(40.dp * coerceIconSizeScale(iconSizeScale))) {
             if (result.icon != null) {
                 Image(
                     bitmap = result.icon,

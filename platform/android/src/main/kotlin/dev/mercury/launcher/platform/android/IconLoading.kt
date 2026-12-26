@@ -20,6 +20,7 @@ import android.util.DisplayMetrics
 import android.util.LruCache
 import android.util.Xml
 import dev.mercury.launcher.domain.model.AppKey
+import dev.mercury.launcher.domain.model.IconShape
 import dev.mercury.launcher.domain.model.ProfileType
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
@@ -144,6 +145,8 @@ class PlatformIconLoader(
 
     /** Decoded pack layer bitmaps, keyed by "packPackage:drawableName". */
     private val layerCache = LruCache<String, Bitmap>(LAYER_CACHE_ENTRIES)
+
+    private val iconNormalizer = IconNormalizer()
 
     private val profileScanner by lazy { ProfileScanner(context) }
 
@@ -393,6 +396,8 @@ class PlatformIconLoader(
         overrides: Map<String, String> = emptyMap(),
         preferMonochrome: Boolean = false,
         targetDensityDpi: Int = 0,
+        shape: IconShape? = null,
+        normalizeUnthemed: Boolean = false,
     ): AppIconResult {
         val canonical = appKey.toCanonicalId()
         val componentKey = "${appKey.packageName}/${appKey.activityName}"
@@ -401,9 +406,14 @@ class PlatformIconLoader(
             val (pack, name) = parseOverride(overrideSpec, activePack)
             if (pack != null && name != null) {
                 packDrawable(pack, name)?.let {
-                    return AppIconResult.PackIcon(badgedForProfile(it, appKey), pack.packPackage, name)
+                    val shaped = clipPackDrawableForShape(it, shape, targetDensityDpi)
+                    return AppIconResult.PackIcon(badgedForProfile(shaped, appKey), pack.packPackage, name)
                 }
-                return AppIconResult.PackIconUnavailable(pack.packPackage, name)
+                if (defaultDrawable == null) {
+                    return AppIconResult.PackIconUnavailable(pack.packPackage, name)
+                }
+                // Broken override with a viable platform icon: fall through to
+                // the default-icon pipeline so the result is still normalized.
             }
         }
 
@@ -411,19 +421,30 @@ class PlatformIconLoader(
             val drawableName = activePack.drawableFor(appKey)
             if (drawableName != null) {
                 packDrawable(activePack, drawableName)?.let {
+                    val shaped = clipPackDrawableForShape(it, shape, targetDensityDpi)
                     return AppIconResult.PackIcon(
-                        badgedForProfile(it, appKey),
+                        badgedForProfile(shaped, appKey),
                         activePack.packPackage,
                         drawableName,
                     )
                 }
-                return AppIconResult.PackIconUnavailable(activePack.packPackage, drawableName)
+                if (defaultDrawable == null) {
+                    return AppIconResult.PackIconUnavailable(activePack.packPackage, drawableName)
+                }
+                // Broken pack mapping with a viable platform icon: fall through.
             }
 
             // Niagara parity: an unmapped app gets its default icon masked onto
             // the pack's back/mask/upon layers so the grid stays consistent.
             if (defaultDrawable != null && activePack.hasMaskLayers) {
-                composeMaskedPackIcon(defaultDrawable, activePack, appKey, targetDensityDpi)?.let {
+                composeMaskedPackIcon(
+                    defaultDrawable,
+                    activePack,
+                    appKey,
+                    targetDensityDpi,
+                    shape,
+                    normalizeUnthemed,
+                )?.let {
                     return AppIconResult.MaskedPackIcon(it, activePack.packPackage)
                 }
             }
@@ -436,7 +457,7 @@ class PlatformIconLoader(
                 // drawn as-is it renders as a black blob on the wallpaper.
                 // Compose a themed plate+glyph icon instead and fall back to
                 // the regular icon when composition is impossible.
-                themedMonochromeIcon(layers.monochrome)?.let { themed ->
+                themedMonochromeIcon(layers.monochrome, shape)?.let { themed ->
                     return AppIconResult.DefaultIcon(
                         drawable = themed,
                         isAdaptive = false,
@@ -444,9 +465,21 @@ class PlatformIconLoader(
                     )
                 }
             }
+            val normalized = if (shape != null && normalizeUnthemed) {
+                runCatching {
+                    normalizeDefaultDrawable(
+                        drawable = defaultDrawable,
+                        shape = shape,
+                        targetDensityDpi = targetDensityDpi,
+                        appKey = appKey,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
             return AppIconResult.DefaultIcon(
-                drawable = defaultDrawable,
-                isAdaptive = layers != null,
+                drawable = normalized ?: defaultDrawable,
+                isAdaptive = layers != null && normalized == null,
                 monochrome = layers?.monochrome,
             )
         }
@@ -468,6 +501,8 @@ class PlatformIconLoader(
         activePack: IconPackIndex? = null,
         overrides: Map<String, String> = emptyMap(),
         preferMonochrome: Boolean = false,
+        shape: IconShape? = null,
+        normalizeUnthemed: Boolean = false,
     ): AppIconResult = resolve(
         appKey = appKey,
         label = label,
@@ -476,6 +511,8 @@ class PlatformIconLoader(
         overrides = overrides,
         preferMonochrome = preferMonochrome,
         targetDensityDpi = density,
+        shape = shape,
+        normalizeUnthemed = normalizeUnthemed,
     )
 
     /**
@@ -488,6 +525,8 @@ class PlatformIconLoader(
         pack: IconPackIndex,
         appKey: AppKey,
         targetDensityDpi: Int,
+        shape: IconShape? = null,
+        normalizeUnthemed: Boolean = false,
     ): Drawable? = runCatching {
         val back = packLayerBitmapForVariants(pack, pack.iconBackVariants(), appKey)
         val mask = packLayerBitmapForVariants(pack, pack.iconMaskVariants(), appKey)
@@ -507,10 +546,71 @@ class PlatformIconLoader(
                 upon = upon,
                 scaleFactor = pack.scaleFactor,
                 outputSize = outputSize,
+                shape = shape,
+                normalizeUnthemed = normalizeUnthemed,
             )
         }.getOrNull() ?: return null
         badgedForProfile(BitmapDrawable(context.resources, composed), appKey)
     }.getOrNull()
+
+    /** Rasterizes and clips an already complete pack icon without altering its artwork. */
+    private fun clipPackDrawableForShape(
+        drawable: Drawable,
+        shape: IconShape?,
+        targetDensityDpi: Int,
+    ): Drawable {
+        if (shape == null) return drawable
+        return runCatching {
+            val outputSize = normalizedIconTileSize(targetDensityDpi)
+            val raster = rasterize(drawable, outputSize)
+            BitmapDrawable(
+                context.resources,
+                iconNormalizer.clipToShape(raster, shape, outputSize),
+            )
+        }.getOrNull() ?: drawable
+    }
+
+    /**
+     * Rebuilds a platform default icon on the requested silhouette. Adaptive
+     * layers keep their layer structure; flattened legacy icons are fitted into
+     * the safe box over a generated plate.
+     */
+    private fun normalizeDefaultDrawable(
+        drawable: Drawable,
+        shape: IconShape,
+        targetDensityDpi: Int,
+        appKey: AppKey,
+    ): Drawable {
+        val outputSize = normalizedIconTileSize(targetDensityDpi)
+        val layers = decomposeAdaptive(drawable)
+        val normalized = if (layers != null) {
+            val foreground = layers.foreground?.let { rasterize(it, outputSize) }
+            val background = layers.background?.let { rasterize(it, outputSize) }
+            if (foreground != null || background != null) {
+                iconNormalizer.normalizeAdaptive(
+                    foreground = foreground,
+                    background = background,
+                    shape = shape,
+                    outputSize = outputSize,
+                )
+            } else {
+                iconNormalizer.normalizeLegacy(
+                    source = rasterize(drawable, outputSize),
+                    shape = shape,
+                    outputSize = outputSize,
+                    generateBackplate = true,
+                )
+            }
+        } else {
+            iconNormalizer.normalizeLegacy(
+                source = rasterize(drawable, outputSize),
+                shape = shape,
+                outputSize = outputSize,
+                generateBackplate = true,
+            )
+        }
+        return badgedForProfile(BitmapDrawable(context.resources, normalized), appKey)
+    }
 
     /**
      * Deterministically decodes one of a layer's img1..imgN variants per app.
@@ -591,13 +691,16 @@ class PlatformIconLoader(
      * with the glyph silhouette tinted in a contrasting ink colour. Returns
      * null when the layer cannot be rasterized or composed.
      */
-    private fun themedMonochromeIcon(monochrome: Drawable): Drawable? {
+    private fun themedMonochromeIcon(
+        monochrome: Drawable,
+        shape: IconShape? = null,
+    ): Drawable? {
         val bitmap = runCatching {
             rasterize(monochrome, ThemedIconComposer.DEFAULT_OUTPUT_SIZE)
         }.getOrNull() ?: return null
         val (plate, glyph) = themedIconColors()
         val composed = runCatching {
-            themedComposer.compose(bitmap, plate, glyph)
+            themedComposer.compose(bitmap, plate, glyph, shape = shape)
         }.getOrNull() ?: return null
         return BitmapDrawable(context.resources, composed)
     }
