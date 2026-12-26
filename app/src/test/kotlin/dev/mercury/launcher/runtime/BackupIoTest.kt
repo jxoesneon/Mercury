@@ -104,4 +104,22 @@ class BackupIoTest {
             decodeBackup(nova.toByteArray(), "empty.json", now)
         }
     }
+
+    @Test
+    fun importsRealEncryptedNlbBinaryEndToEnd() {
+        // Genuine wire format: "nlb" + ivLen + iv + AES-256-CBC(zip) with
+        // Niagara's static key; zip carries a SQLite launcher.db read through
+        // the real framework SQLite engine (Robolectric).
+        val bytes = requireNotNull(javaClass.getResourceAsStream("/sample.nlb")) {
+            "sample.nlb missing"
+        }.readBytes()
+        val backup = decodeBackup(bytes, "NiagaraLauncherBackup-test.nlb", now) as MercuryBackupV1
+        backup.favorites shouldContainExactly listOf(
+            "com.whatsapp/com.whatsapp.Main#PERSONAL",
+            "com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity#PERSONAL",
+            "com.android.chrome/com.google.android.apps.chrome.Main#PERSONAL",
+        )
+        backup.hiddenApps shouldContainExactly
+            listOf("com.slugdisco.pathogenic/com.slugdisco.pathogenic.MainActivity#PERSONAL")
+    }
 }

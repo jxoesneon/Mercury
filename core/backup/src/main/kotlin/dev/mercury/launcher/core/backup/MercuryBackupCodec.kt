@@ -701,6 +701,67 @@ object LauncherMigrationImporter {
         )
     }
 
+    /**
+     * Maps rows extracted from a real Niagara `launcher.db` (inside the
+     * decrypted `.nlb` container) onto a Mercury backup.
+     *
+     * Reverse-engineered semantics (Niagara 1.16.x):
+     *  - `Feed` rows are grouped by feed type (the `id` column); type 0 is the
+     *    feed generation. Feed type 4 is the favorites feed, ordered by
+     *    `item_index`; `item_type` 0 references `App.id`, 1 references a widget.
+     *  - `App.flags` bit 0x200 marks hidden apps (single-bit empirical decode;
+     *    bits 0x8 serve unrelated catalog purposes — favorite apps carry it too).
+     *
+     * Not imported (unknown or unreliable semantics): pop-up folder feeds,
+     * custom renames (the App table carries no original-label reference),
+     * widgets (host-bound ids are meaningless across launchers).
+     */
+    fun importNiagaraDb(
+        apps: List<NlbAppRow>,
+        feed: List<NlbFeedRow>,
+        nowEpochMs: Long,
+    ): MercuryBackupV1 {
+        val appsById = apps.associateBy { it.id }
+        fun canonical(row: NlbAppRow): String? {
+            val cls = row.className?.takeIf { it.isNotBlank() } ?: return null
+            if (row.packageName.isBlank()) return null
+            return withPersonalProfile("${row.packageName}/$cls")
+        }
+        val favorites = feed
+            .filter { it.feedType == NIAGARA_FAVORITES_FEED_TYPE && it.itemType == NIAGARA_ITEM_TYPE_APP }
+            .sortedBy { it.itemIndex }
+            .mapNotNull { appsById[it.itemId] }
+            .mapNotNull(::canonical)
+            .distinct()
+        val hidden = apps
+            .filter { it.flags and NIAGARA_FLAG_HIDDEN != 0 }
+            .mapNotNull(::canonical)
+            .distinct()
+            .filter { it !in favorites }
+        return defaultBackup(
+            nowEpochMs = nowEpochMs,
+            favorites = favorites,
+            folders = emptyList(),
+            hiddenApps = hidden,
+        )
+    }
+
+    /** End-to-end binary `.nlb` import: decrypt container, unzip, read rows, map. */
+    fun importNiagaraNlbBinary(
+        bytes: ByteArray,
+        dbReader: NlbLauncherDbReader,
+        nowEpochMs: Long,
+    ): MercuryBackupV1 {
+        val zipBytes = NiagaraNlbContainer.decrypt(bytes)
+        val entries = NiagaraNlbContainer.unzip(zipBytes)
+        val dbBytes = entries["launcher.db"] ?: return defaultBackup(nowEpochMs, emptyList(), emptyList())
+        return importNiagaraDb(dbReader.readApps(dbBytes), dbReader.readFeed(dbBytes), nowEpochMs)
+    }
+
+    private const val NIAGARA_FAVORITES_FEED_TYPE = 4
+    private const val NIAGARA_ITEM_TYPE_APP = 0
+    private const val NIAGARA_FLAG_HIDDEN = 0x200
+
     private fun JsonElement?.arrayOrNull(): JsonArray? = this as? JsonArray
 
     private fun JsonElement?.stringPrimitiveContentOrNull(): String? =
