@@ -102,6 +102,21 @@ class UtilityAndBangParserTest {
         shouldThrow<IllegalArgumentException> { SearchBang("gh", "GitHub", "https://x/?q={q}") }
         shouldThrow<IllegalArgumentException> { SearchBang("!", "GitHub", "https://x/?q={q}") }
         shouldThrow<IllegalArgumentException> { SearchBang("!gh", " ", "https://x/?q={q}") }
-        shouldThrow<IllegalArgumentException> { SearchBang("!gh", "GitHub", "https://x/") }
+        shouldThrow<IllegalArgumentException> { SearchBang("!gh", "GitHub", "") }
+        shouldThrow<IllegalArgumentException> { SearchBang("!gh", "GitHub", " ") }
+    }
+
+    @Test
+    fun `placeholder-free bang is a static bookmark whose url is the template itself`() {
+        val bookmark = SearchBang("!gh", "GitHub", "https://github.com")
+        val res = UtilityAndBangParser.evaluate("!gh", bangs = listOf(bookmark))
+            .shouldBeInstanceOf<UtilityResult.BangRedirect>()
+        res.resolvedUrl shouldBe "https://github.com"
+        res.query shouldBe ""
+        res.hasQuery shouldBe false
+
+        val withQuery = UtilityAndBangParser.evaluate("!gh anything", bangs = listOf(bookmark))
+            .shouldBeInstanceOf<UtilityResult.BangRedirect>()
+        withQuery.resolvedUrl shouldBe "https://github.com"
     }
 }

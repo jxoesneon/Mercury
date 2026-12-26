@@ -147,6 +147,13 @@ class MercurySettingsActivity : ComponentActivity() {
         var editingProfile by remember { mutableStateOf<BackupProfile?>(null) }
         val catalogApps by runtime.catalogAdapter.apps.collectAsState(initial = emptyList())
         val privateSpace by runtime.profileController.privateSpace.collectAsState()
+        val usageEntries by runtime.usageDashboard.collectAsState()
+
+        // Refresh the usage dashboard on entry and after returning from system
+        // settings (tick increments in onResume); the refresh itself runs off-main.
+        androidx.compose.runtime.LaunchedEffect(tick) {
+            runtime.refreshUsageDashboard()
+        }
 
         val hiddenRows = remember(hiddenIds, catalogApps) {
             hiddenIds.sortedBy { id -> resolveAppLabel(catalogApps, id).lowercase() }
@@ -755,6 +762,54 @@ class MercurySettingsActivity : ComponentActivity() {
             item { SectionDivider() }
             // endregion
 
+            // region Usage dashboard
+            item { SectionHeader(getString(R.string.settings_section_usage)) }
+            item {
+                Text(
+                    text = getString(R.string.settings_usage_dashboard_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
+            if (!usageGranted) {
+                item {
+                    ActionRow(
+                        title = getString(R.string.settings_usage_grant),
+                        subtitle = getString(R.string.settings_usage_grant_desc),
+                        actionLabel = getString(R.string.settings_open),
+                        onAction = {
+                            runCatching {
+                                startActivity(SystemPermissionGate.usageAccessSettingsIntent())
+                            }
+                        },
+                    )
+                }
+            } else {
+                if (usageEntries.isEmpty()) {
+                    item {
+                        Text(
+                            text = getString(R.string.settings_usage_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    items(usageEntries.take(USAGE_DASHBOARD_ROW_COUNT).size) { i ->
+                        val entry = usageEntries[i]
+                        UsageStatRow(
+                            title = resolveAppLabel(catalogApps, entry.packageName),
+                            minutesToday = entry.minutesToday,
+                            minutesWeek = entry.minutesWeek,
+                            launchCount = entry.launchCount,
+                        )
+                    }
+                }
+            }
+            item { SectionDivider() }
+            // endregion
+
             // region Usage limits
             item { SectionHeader(getString(R.string.settings_section_usage_limits)) }
             item {
@@ -914,8 +969,10 @@ class MercurySettingsActivity : ComponentActivity() {
     }
 
     /**
-     * "Add bang" dialog: trigger is normalized to start with `!`, the URL template
-     * must contain `{q}`. Save stays disabled until [SearchBang]'s contract holds.
+     * "Add bang" dialog: trigger is normalized to start with `!`; the template may
+     * carry `{q}` for query substitution or omit it for a static quick link. The
+     * scheme check matches the store boundary exactly — otherwise a `javascript:`
+     * template would pass the dialog and then silently vanish in `setSearchBangs`.
      */
     @Composable
     private fun AddBangDialog(onDismiss: () -> Unit, onAdd: (SearchBang) -> Unit) {
@@ -933,7 +990,9 @@ class MercurySettingsActivity : ComponentActivity() {
                 name = name.trim(),
                 urlTemplate = urlTemplate.trim(),
             )
-        }.getOrNull()
+        }.getOrNull()?.takeIf {
+            dev.mercury.launcher.runtime.LauncherStateStore.isAllowedBangTemplate(it.urlTemplate)
+        }
 
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -1278,6 +1337,36 @@ class MercurySettingsActivity : ComponentActivity() {
         }
     }
 
+    /** Per-app usage row for the Usage dashboard section, same styling as other settings rows. */
+    @Composable
+    private fun UsageStatRow(
+        title: String,
+        minutesToday: Int,
+        minutesWeek: Int,
+        launchCount: Int,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = getString(R.string.settings_usage_row_format, minutesToday, minutesWeek),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = getString(R.string.settings_usage_launches_format, launchCount),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
     @Composable
     private fun SelectableRow(
         title: String,
@@ -1475,6 +1564,9 @@ class MercurySettingsActivity : ComponentActivity() {
     // endregion
 
     companion object {
+        /** Cap on rendered usage rows so the settings list stays scannable. */
+        private const val USAGE_DASHBOARD_ROW_COUNT = 15
+
         private val ICON_PACK_ACTIONS = listOf(
             "org.adw.launcher.THEMES",
             "com.gau.go.launcherex.theme",

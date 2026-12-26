@@ -200,6 +200,26 @@ class BackupDomainMapperTest {
         prefs.privateSpace shouldBe PrivateSpacePreference()
     }
 
+
+    @Test
+    fun `placeholder-free static bookmark bangs survive export import round-trip`() {
+        val source = preferences().copy(
+            searchBangs = listOf(
+                SearchBangPreference("!gh", "GitHub", "https://github.com/search?q={q}"),
+                SearchBangPreference("!hn", "Hacker News", "https://news.ycombinator.com"),
+            ),
+        )
+        val exported = BackupDomainMapper.fromPreferencesV2(source, createdAtEpochMs = 5L)
+        exported.searchBangs.map { it.urlTemplate } shouldBe listOf(
+            "https://github.com/search?q={q}",
+            "https://news.ycombinator.com",
+        )
+
+        val decoded = MercuryBackupCodec.decodeJson(MercuryBackupCodec.encodeJson(exported)) as MercuryBackupV2
+        decoded.searchBangs.map { it.trigger } shouldBe listOf("!gh", "!hn")
+        BackupDomainMapper.toPreferences(decoded).searchBangs shouldBe source.searchBangs
+    }
+
     private infix fun Int.shouldBeLessThanInReport(other: Int) {
         require(this >= 0 && this < other) { "Expected $this to be before $other" }
     }

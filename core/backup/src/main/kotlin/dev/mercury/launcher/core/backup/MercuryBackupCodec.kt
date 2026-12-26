@@ -452,7 +452,10 @@ object MercuryBackupCodec {
         val b = element.asObject() ?: return@mapNotNull null
         val trigger = b.string("trigger")?.takeIf { it.startsWith("!") && it.length > 1 } ?: return@mapNotNull null
         val name = b.string("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val template = b.string("urlTemplate")?.takeIf { it.contains("{q}") } ?: return@mapNotNull null
+        // Templates without {q} are legitimate static-bookmark bangs (bare-bang
+        // feature): the query substitution is a no-op and the template itself is
+        // the destination. Only blank templates are malformed.
+        val template = b.string("urlTemplate")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         BackupSearchBang(trigger = trigger, name = name, urlTemplate = template)
     }
 

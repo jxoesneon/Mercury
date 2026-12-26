@@ -30,6 +30,7 @@
     <string name="popup_no_shortcuts">No shortcuts</string>
     <string name="popup_shortcuts_loading">Loading\u2026</string>
     <string name="popup_shortcuts_need_home">Shortcut suggestions are available when Mercury is your home app</string>
+    <string name="popup_uninstall">Uninstall</string>
     <string name="popup_app_info">App info</string>
     <string name="launch_failed">No app on this device handles that action</string>
     <string name="shortcut_open_failed">Couldn\'t open that shortcut</string>
@@ -73,8 +74,8 @@
     <string name="settings_bang_dialog_title">Add search bang</string>
     <string name="settings_bang_trigger">Trigger (e.g. !gh)</string>
     <string name="settings_bang_name">Name</string>
-    <string name="settings_bang_url">URL template — must contain {q}</string>
-    <string name="settings_bang_invalid">Trigger must start with ! and the URL must contain {q}</string>
+    <string name="settings_bang_url">URL template — use {q} for the query, or leave it out for a quick link</string>
+    <string name="settings_bang_invalid">Trigger must start with ! and the URL must be http or https</string>
     <string name="settings_bang_save">Save</string>
     <string name="settings_bang_cancel">Cancel</string>
     <string name="settings_section_hidden_apps">Hidden apps</string>
@@ -162,4 +163,16 @@
     <string name="settings_choose">Choose</string>
     <string name="settings_collapse">Done</string>
     <string name="widget_picker_empty">No installed app offers a home widget.</string>
+    <string name="pin_shortcut_label">Pin shortcut</string>
+    <string name="pin_shortcut_title" formatted="true">Pin %1$s to home?</string>
+    <string name="pin_shortcut_accept">Pin</string>
+    <string name="pin_shortcut_decline">No thanks</string>
+    <string name="pin_shortcut_unsupported">Pinning shortcuts requires Mercury to be your home app</string>
+    <string name="settings_section_usage">Usage</string>
+    <string name="settings_usage_dashboard_desc">Screen-on minutes per app, today and over the last 7 days. All stats stay on-device.</string>
+    <string name="settings_usage_grant">Usage access needed</string>
+    <string name="settings_usage_grant_desc">Grant usage access to see per-app screen time here.</string>
+    <string name="settings_usage_empty">No app usage recorded yet</string>
+    <string name="settings_usage_row_format" formatted="true">%1$d min today · %2$d min this week</string>
+    <string name="settings_usage_launches_format" formatted="true">%1$d launches</string>
 </resources>

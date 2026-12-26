@@ -11,7 +11,9 @@ data class SearchBang(
     init {
         require(trigger.startsWith("!") && trigger.length > 1) { "trigger must start with !" }
         require(name.isNotBlank()) { "name must not be blank" }
-        require(urlTemplate.contains("{q}")) { "urlTemplate must contain {q}" }
+        // Templates without {q} are legitimate static-bookmark bangs: query
+        // substitution is a no-op and the template itself is the destination.
+        require(urlTemplate.isNotBlank()) { "urlTemplate must not be blank" }
     }
 }
 

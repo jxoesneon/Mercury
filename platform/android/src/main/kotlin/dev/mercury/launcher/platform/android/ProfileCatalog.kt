@@ -358,6 +358,15 @@ class LauncherAppsCatalogAdapter(
         val handle = resolveHandleFor(key.profileType) ?: return false
         val apps = launcherApps
         if (apps != null) {
+            // Optional pre-check: a definitively-disabled component cannot
+            // launch, so report failure instead of a false success.
+            // isActivityEnabled throws for components the package doesn't
+            // declare — in that case (null here) fall through and let the
+            // launch attempt itself decide.
+            val enabled = runCatching {
+                apps.isActivityEnabled(component, handle)
+            }.getOrNull()
+            if (enabled == false) return false
             val launched = runCatching {
                 apps.startMainActivity(component, handle, null, null)
                 true

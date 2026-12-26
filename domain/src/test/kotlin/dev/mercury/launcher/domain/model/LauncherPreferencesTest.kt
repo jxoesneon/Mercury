@@ -64,8 +64,11 @@ class LauncherPreferencesTest {
         shouldThrow<IllegalArgumentException> { SearchBangPreference("g", "G", "https://g?q={q}") }
         shouldThrow<IllegalArgumentException> { SearchBangPreference("!", "G", "https://g?q={q}") }
         shouldThrow<IllegalArgumentException> { SearchBangPreference("!g", " ", "https://g?q={q}") }
-        shouldThrow<IllegalArgumentException> { SearchBangPreference("!g", "G", "https://g?q=") }
+        shouldThrow<IllegalArgumentException> { SearchBangPreference("!g", "G", "") }
+        shouldThrow<IllegalArgumentException> { SearchBangPreference("!g", "G", " ") }
         SearchBangPreference("!g", "Google", "https://g?q={q}").trigger shouldBe "!g"
+        // Placeholder-free templates are legitimate static-bookmark bangs.
+        SearchBangPreference("!gh", "GitHub", "https://github.com").urlTemplate shouldBe "https://github.com"
 
         shouldThrow<IllegalArgumentException> { IconOverridePreference("", "d") }
         shouldThrow<IllegalArgumentException> { IconOverridePreference("p", " ") }

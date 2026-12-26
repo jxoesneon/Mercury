@@ -229,6 +229,16 @@ class PlatformParityTest {
 
         // LauncherApps.startMainActivity path for the personal profile; on a real
         // device this launches, under Robolectric the call is a guarded no-op.
+        // The launchApp pre-check consults isActivityEnabled first: a component
+        // the shadow reports as disabled fails fast...
+        inclusive.launchApp(
+            dev.mercury.launcher.domain.model.AppKey("com.personal.app", "com.personal.app.Main"),
+        ).shouldBeFalse()
+        // ...while an enabled component proceeds to the launch attempt.
+        shadowApps.setActivityEnabled(
+            Process.myUserHandle(),
+            ComponentName("com.personal.app", "com.personal.app.Main"),
+        )
         inclusive.launchApp(
             dev.mercury.launcher.domain.model.AppKey("com.personal.app", "com.personal.app.Main"),
         ).shouldBeTrue()

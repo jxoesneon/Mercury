@@ -104,4 +104,64 @@ class LauncherModelsTest {
         shouldThrow<IllegalArgumentException> { profile.copy(name = " ") }
         shouldThrow<IllegalArgumentException> { profile.copy(postureLayouts = emptyMap()) }
     }
+
+    @Test
+    fun `MediaControlState carries nullable metadata and validates package`() {
+        val full = MediaControlState(
+            trackTitle = "Song",
+            artist = "Artist",
+            appPackageName = "com.spotify.music",
+            isPlaying = true,
+        )
+        full.trackTitle shouldBe "Song"
+        full.isPlaying shouldBe true
+
+        val bare = MediaControlState(
+            trackTitle = null,
+            artist = null,
+            appPackageName = "com.player",
+            isPlaying = false,
+        )
+        bare.trackTitle shouldBe null
+        bare.artist shouldBe null
+
+        shouldThrow<IllegalArgumentException> { bare.copy(appPackageName = "") }
+        shouldThrow<IllegalArgumentException> { bare.copy(appPackageName = " ") }
+    }
+
+    @Test
+    fun `UsageStatEntry enforces non-blank package and non-negative counters`() {
+        val entry = UsageStatEntry(
+            packageName = "com.app",
+            minutesToday = 30,
+            minutesWeek = 120,
+            launchCount = 4,
+        )
+        entry.minutesToday shouldBe 30
+        entry.minutesWeek shouldBe 120
+
+        UsageStatEntry(packageName = "com.zero", minutesToday = 0, minutesWeek = 0, launchCount = 0)
+
+        shouldThrow<IllegalArgumentException> { entry.copy(packageName = " ") }
+        shouldThrow<IllegalArgumentException> { entry.copy(minutesToday = -1) }
+        shouldThrow<IllegalArgumentException> { entry.copy(minutesWeek = -1) }
+        shouldThrow<IllegalArgumentException> { entry.copy(launchCount = -1) }
+    }
+
+    @Test
+    fun `PinnedShortcutEntry validates identity fields and allows blank label`() {
+        val entry = PinnedShortcutEntry(
+            shortcutId = "shortcut-1",
+            packageName = "com.app",
+            label = "Direct dial",
+            profileType = ProfileType.WORK,
+        )
+        entry.profileType shouldBe ProfileType.WORK
+
+        val blankLabel = entry.copy(label = "")
+        blankLabel.label shouldBe ""
+
+        shouldThrow<IllegalArgumentException> { entry.copy(shortcutId = " ") }
+        shouldThrow<IllegalArgumentException> { entry.copy(packageName = "") }
+    }
 }

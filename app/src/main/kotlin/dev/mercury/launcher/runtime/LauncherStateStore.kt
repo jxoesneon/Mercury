@@ -18,8 +18,10 @@ import dev.mercury.launcher.domain.model.IconOverridePreference
 import dev.mercury.launcher.domain.model.IconPackPreference
 import dev.mercury.launcher.domain.model.LauncherPreferences
 import dev.mercury.launcher.domain.model.NotificationRulesPreference
+import dev.mercury.launcher.domain.model.PinnedShortcutEntry
 import dev.mercury.launcher.domain.model.PopupFolder
 import dev.mercury.launcher.domain.model.PostureLayoutConfig
+import dev.mercury.launcher.domain.model.ProfileType
 import dev.mercury.launcher.domain.model.SearchBangPreference
 import dev.mercury.launcher.domain.model.WellbeingPreference
 import dev.mercury.launcher.domain.model.WidgetSlot
@@ -379,6 +381,77 @@ class LauncherStateStore(context: Context) {
         prefs.edit().putBoolean(KEY_MONOCHROME_ICONS, enabled).apply()
     }
 
+    // region Pinned shortcuts (system pin-shortcut confirmations)
+    private val _pinnedShortcuts = MutableStateFlow(loadPinnedShortcuts())
+    val pinnedShortcuts: StateFlow<List<PinnedShortcutEntry>> = _pinnedShortcuts.asStateFlow()
+
+    /**
+     * Replaces the pinned-shortcut list verbatim. Entries are validated by the
+     * domain model already; blank-label entries are allowed (a pin's title can
+     * still be resolving when the user accepts).
+     */
+    fun setPinnedShortcuts(entries: List<PinnedShortcutEntry>) {
+        _pinnedShortcuts.value = entries
+        val arr = JSONArray()
+        entries.forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("shortcutId", e.shortcutId)
+                    .put("packageName", e.packageName)
+                    .put("label", e.label)
+                    .put("profileType", e.profileType.name),
+            )
+        }
+        prefs.edit().putString(KEY_PINNED_SHORTCUTS, arr.toString()).apply()
+    }
+
+    /**
+     * Insert-or-replace keyed by (packageName, shortcutId, profileType): a
+     * re-pin of the same shortcut updates the stored label in place instead of
+     * duplicating the row.
+     */
+    fun addPinnedShortcut(entry: PinnedShortcutEntry) {
+        val current = _pinnedShortcuts.value
+        val index = current.indexOfFirst {
+            it.packageName == entry.packageName &&
+                it.shortcutId == entry.shortcutId &&
+                it.profileType == entry.profileType
+        }
+        setPinnedShortcuts(
+            if (index >= 0) {
+                current.toMutableList().apply { set(index, entry) }
+            } else {
+                current + entry
+            },
+        )
+    }
+
+    /** Unpin: drops the stored pin for the exact (package, id, profile) triple. */
+    fun removePinnedShortcut(packageName: String, shortcutId: String, profileType: ProfileType? = null) {
+        setPinnedShortcuts(
+            _pinnedShortcuts.value.filterNot {
+                it.packageName == packageName && it.shortcutId == shortcutId &&
+                    (profileType == null || it.profileType == profileType)
+            },
+        )
+    }
+
+    /** Prunes stored pins belonging to [packageName]; null profile prunes all profiles. */
+    fun removePinnedShortcutsForPackage(packageName: String, profileType: ProfileType? = null) {
+        if (_pinnedShortcuts.value.none {
+            it.packageName == packageName && (profileType == null || it.profileType == profileType)
+        }
+        ) {
+            return
+        }
+        setPinnedShortcuts(
+            _pinnedShortcuts.value.filterNot {
+                it.packageName == packageName && (profileType == null || it.profileType == profileType)
+            },
+        )
+    }
+    // endregion
+
     /** Packages exempted from monochrome restyling; no settings UI yet — backup round-trip only. */
     private val _monochromeOptOuts = MutableStateFlow(loadIdList(KEY_MONO_OPTOUTS).toSet())
     val monochromeOptOuts: StateFlow<Set<String>> = _monochromeOptOuts.asStateFlow()
@@ -512,6 +585,20 @@ class LauncherStateStore(context: Context) {
         setActiveProfileId(activeId)
     }
 
+    /**
+     * Live display posture, fed by the integrator (MainActivity observes
+     * `ProfileStateController.posture` and calls [setCurrentPosture]). The
+     * store does not own posture detection — this is an export-time input so
+     * [snapshotPreferences] no longer hardcodes PHONE_PORTRAIT. Defaults to
+     * PHONE_PORTRAIT when never set.
+     */
+    @Volatile
+    private var currentPosture: DisplayPosture = DisplayPosture.PHONE_PORTRAIT
+
+    fun setCurrentPosture(posture: DisplayPosture) {
+        currentPosture = posture
+    }
+
     /** Snapshots the full persisted state as domain preferences for export. */
     fun snapshotPreferences(): LauncherPreferences {
         val rules = _triageRules.value
@@ -555,7 +642,7 @@ class LauncherStateStore(context: Context) {
                 monochromeOptOutPackages = _monochromeOptOuts.value,
             ),
             activeProfileId = _activeProfileId.value ?: _profiles.value.firstOrNull()?.id ?: "default",
-            activePosture = DisplayPosture.PHONE_PORTRAIT,
+            activePosture = currentPosture,
             profiles = _profiles.value.mapNotNull { it.toContextProfileConfig() },
         )
     }
@@ -752,6 +839,26 @@ class LauncherStateStore(context: Context) {
         prefs.edit().putString(KEY_LAUNCH_STATS, obj.toString()).apply()
     }
 
+    private fun loadPinnedShortcuts(): List<PinnedShortcutEntry> {
+        val raw = prefs.getString(KEY_PINNED_SHORTCUTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                runCatching {
+                    PinnedShortcutEntry(
+                        shortcutId = o.getString("shortcutId"),
+                        packageName = o.getString("packageName"),
+                        label = o.optString("label", ""),
+                        profileType = ProfileType.entries
+                            .firstOrNull { it.name == o.optString("profileType") }
+                            ?: ProfileType.PERSONAL,
+                    )
+                }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun readJsonStrings(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
@@ -796,6 +903,7 @@ class LauncherStateStore(context: Context) {
         private const val KEY_PLUGIN_PINS = "enabled_plugin_pins"
         private const val KEY_LAUNCH_METADATA = "show_launch_metadata"
         private const val KEY_CURRENCY_RATES = "currency_rates_per_usd"
+        private const val KEY_PINNED_SHORTCUTS = "pinned_shortcuts"
 
         /**
          * Offline fallback conversion table: units of currency per 1 USD.

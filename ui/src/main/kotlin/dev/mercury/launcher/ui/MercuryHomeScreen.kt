@@ -46,6 +46,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,11 +57,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -119,6 +123,7 @@ import dev.mercury.launcher.domain.model.AppEntry
 import dev.mercury.launcher.domain.model.AppKey
 import dev.mercury.launcher.domain.model.Handedness
 import dev.mercury.launcher.domain.model.NotificationItem
+import dev.mercury.launcher.domain.model.NotificationPriority
 import dev.mercury.launcher.domain.model.PopupFolder
 import dev.mercury.launcher.domain.model.ProfileType
 import dev.mercury.launcher.domain.model.WallpaperPalette
@@ -194,6 +199,30 @@ data class MercurySearchProvider(
 )
 
 /**
+ * UI mirror of the active media-session state. [title] and [artist] can be
+ * null while metadata is still resolving; [packageName] is the player app and
+ * doubles as the display fallback when no title is available.
+ */
+data class MediaControlUiState(
+    val title: String?,
+    val artist: String?,
+    val packageName: String,
+    val isPlaying: Boolean,
+)
+
+/**
+ * UI model for one launcher-pinned shortcut chip on home. [id] is opaque to
+ * the ui layer but must uniquely identify the pin for the host (a composite of
+ * package/shortcut/profile is suitable when raw shortcut ids can collide).
+ */
+data class PinnedShortcutUi(
+    val id: String,
+    val label: String,
+    val packageName: String,
+    val icon: ImageBitmap? = null,
+)
+
+/**
  * One row in the merged search list: launcher apps and offline-source hits
  * (contacts, calendar, files, shortcuts) interleaved by score with apps
  * winning ties.
@@ -221,6 +250,8 @@ enum class AppAction {
     CHANGE_ICON,
     /** Open the app pop-up sheet (notifications, shortcuts, app info). */
     POPUP,
+    /** System uninstall flow for this app's package. */
+    UNINSTALL,
 }
 
 /** Long-press context-menu actions emitted for folder rows. */
@@ -285,6 +316,12 @@ data class MercuryHomeUiState(
     val workProfileRowLabels: ProfileRowLabels? = null,
     /** Marker text shown on archived apps (pre-localized by the host). */
     val archivedLabel: String = "Archived",
+    /**
+     * Number of columns used by section app rows on home. Values <= 1 keep
+     * the legacy one-row-per-app list; favorites, folders and widgets never
+     * participate in the grid.
+     */
+    val columnCount: Int = 1,
 )
 
 /** Pre-localized texts for a trailing profile toggle row. */
@@ -434,6 +471,18 @@ fun MercuryHomeScreen(
     onClockTap: () -> Unit = {},
     /** Single tap on the date/weather line (e.g. open the calendar). */
     onDateTap: () -> Unit = {},
+    /** Active media session; null hides the compact transport card. */
+    mediaControl: MediaControlUiState? = null,
+    /** Transport callbacks for the media card. */
+    onMediaPlayPause: () -> Unit = {},
+    onMediaNext: () -> Unit = {},
+    onMediaPrevious: () -> Unit = {},
+    /** Bell tap hook; the digest sheet still opens when digest items exist. */
+    onBellTap: () -> Unit = {},
+    /** Pinned shortcut chips rendered above favorites when non-empty. */
+    pinnedShortcuts: List<PinnedShortcutUi> = emptyList(),
+    onLaunchPinnedShortcut: (String) -> Unit = {},
+    onUnpinShortcut: (String) -> Unit = {},
     /**
      * Minimal badge mode: numeric unread badges stay, but inline notification
      * preview text rows are suppressed entirely.
@@ -444,6 +493,10 @@ fun MercuryHomeScreen(
     val colors = rememberHomeColors(state.wallpaperPalette, hasWallpaper)
     val scope = rememberCoroutineScope()
     var scrubBucket by remember { mutableStateOf<Char?>(null) }
+    var notificationDigestVisible by remember { mutableStateOf(false) }
+    val digestNotifications = remember(state.inlineNotifications) {
+        flattenNotificationDigest(state.inlineNotifications)
+    }
 
     // Keyed on the actual inputs, not the whole state object: clock ticks and
     // other unrelated emissions must not rebuild this O(apps) map.
@@ -472,7 +525,7 @@ fun MercuryHomeScreen(
     // The '#' (non-alphabetic) section renders first so list order matches the
     // rail's star -> '#' -> A-Z order; AlphabeticalIndexEngine keeps emitting
     // '#' last and its pinned test is untouched.
-    val homeRows = remember(
+    val flatHomeRows = remember(
         state.favorites, state.folders, state.sections,
         state.privateApps, state.privateSpaceRowLabels, state.workProfileRowLabels,
     ) {
@@ -495,16 +548,24 @@ fun MercuryHomeScreen(
             if (state.workProfileRowLabels != null) add(HomeRow.WorkProfileRow)
         }
     }
-    // Widget slots render as ONE leading LazyColumn row: a horizontal pager
-    // with page dots, so rail anchors shift by at most one item regardless of
-    // how many widgets are placed.
+    // Multi-column mode groups only contiguous SectionAppRows. Headers stay
+    // standalone LazyColumn items, so computeRailAnchors can continue to use
+    // plain item indices without a second coordinate system.
+    val homeRows = remember(flatHomeRows, state.columnCount) {
+        chunkHomeRowsForColumns(flatHomeRows, state.columnCount)
+    }
+    // Widgets, media controls and pinned shortcuts share ONE leading
+    // LazyColumn row. Rail anchors therefore shift by at most one item no
+    // matter how many of those optional surfaces are present.
     val sortedWidgetSlots = remember(state.widgetSlots) {
         state.widgetSlots
             .sortedWith(compareBy(WidgetSlot::pageIndex).thenBy(WidgetSlot::appWidgetId))
     }
-    val widgetRowCount = if (sortedWidgetSlots.isNotEmpty()) 1 else 0
-    val bucketAnchors = remember(homeRows, widgetRowCount) {
-        computeRailAnchors(homeRows, widgetRowCount)
+    val leadingRowCount = if (
+        sortedWidgetSlots.isNotEmpty() || mediaControl != null || pinnedShortcuts.isNotEmpty()
+    ) 1 else 0
+    val bucketAnchors = remember(homeRows, leadingRowCount) {
+        computeRailAnchors(homeRows, leadingRowCount)
     }
     // Niagara rail order: favorites star, '#', then A-Z.
     val railBuckets = remember {
@@ -600,7 +661,21 @@ fun MercuryHomeScreen(
                 colors = colors,
                 onSearchClick = { searchFocusRequester.requestFocus() },
                 onOpenSettings = onOpenSettings,
-                onOpenNotificationAccess = onOpenNotificationAccess,
+                onBellClick = when {
+                    digestNotifications.isNotEmpty() -> {
+                        {
+                            onBellTap()
+                            notificationDigestVisible = true
+                        }
+                    }
+                    onOpenNotificationAccess != null -> {
+                        {
+                            onBellTap()
+                            onOpenNotificationAccess()
+                        }
+                    }
+                    else -> null
+                },
                 onClockDoubleTap = onClockDoubleTap,
                 onClockTap = onClockTap,
                 onDateTap = onDateTap,
@@ -688,16 +763,50 @@ fun MercuryHomeScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(HOME_LIST_ITEM_SPACING),
                 ) {
-                    if (sortedWidgetSlots.isNotEmpty()) {
-                        item(key = "widgets", contentType = "widget") {
-                            WidgetPagerRow(
-                                slots = sortedWidgetSlots,
-                                widgetViews = widgetViews,
-                                colors = colors,
-                                onRemoveWidget = onRemoveWidget,
-                                onResizeWidget = onResizeWidget,
-                                onPickWidget = onPickWidget,
-                            )
+                    if (leadingRowCount == 1) {
+                        item(key = "media-widgets-pins", contentType = "leading-surfaces") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                mediaControl?.let { media ->
+                                    val mediaFallbackLabel = remember(appsById, media.packageName) {
+                                        appsById.values
+                                            .firstOrNull { it.key.packageName == media.packageName }
+                                            ?.effectiveLabel
+                                            ?: media.packageName
+                                    }
+                                    MediaControlCard(
+                                        media = media,
+                                        fallbackLabel = mediaFallbackLabel,
+                                        colors = colors,
+                                        onPlayPause = onMediaPlayPause,
+                                        onNext = onMediaNext,
+                                        onPrevious = onMediaPrevious,
+                                    )
+                                    if (sortedWidgetSlots.isNotEmpty() || pinnedShortcuts.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                    }
+                                }
+                                if (sortedWidgetSlots.isNotEmpty()) {
+                                    WidgetPagerRow(
+                                        slots = sortedWidgetSlots,
+                                        widgetViews = widgetViews,
+                                        colors = colors,
+                                        onRemoveWidget = onRemoveWidget,
+                                        onResizeWidget = onResizeWidget,
+                                        onPickWidget = onPickWidget,
+                                    )
+                                    if (pinnedShortcuts.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                    }
+                                }
+                                if (pinnedShortcuts.isNotEmpty()) {
+                                    PinnedShortcutRow(
+                                        shortcuts = pinnedShortcuts,
+                                        colors = colors,
+                                        onLaunch = onLaunchPinnedShortcut,
+                                        onUnpin = onUnpinShortcut,
+                                    )
+                                }
+                            }
                         }
                     }
                     itemsIndexed(
@@ -755,7 +864,7 @@ fun MercuryHomeScreen(
                                 reorderCount = state.favorites.size,
                                 onReorder = onReorderFavorite,
                                 reorderListState = listState,
-                                reorderLazyBaseIndex = widgetRowCount,
+                                reorderLazyBaseIndex = leadingRowCount,
                                 onOpenNotification = onOpenNotification,
                                 onDismissNotification = onDismissNotification,
                                 onReplyNotification = onReplyNotification,
@@ -765,6 +874,43 @@ fun MercuryHomeScreen(
                                 archivedLabel = state.archivedLabel,
                                 minimalBadgesOnly = minimalBadgesOnly,
                             )
+                            is HomeRow.SectionAppChunkRow -> Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                row.apps.forEach { app ->
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        AppListRow(
+                                            app = app,
+                                            icon = state.appIcons[app.key.toCanonicalId()],
+                                            badgeCount = state.badgeCounts[app.key.toCanonicalId()] ?: 0,
+                                            notifications = state.inlineNotifications[
+                                                notificationKeyFor(app.key.toCanonicalId()),
+                                            ].orEmpty(),
+                                            colors = colors,
+                                            showLaunchMetadata = state.showLaunchMetadata,
+                                            onClick = { onLaunchApp(app.key) },
+                                            isFavorite = app.key.toCanonicalId() in favoriteIds,
+                                            onAppAction = { action -> onAppAction(app, action) },
+                                            onRename = { label -> onRenameApp(app, label) },
+                                            folders = state.folders,
+                                            onAddToFolder = { folderId -> onAddToFolder(app, folderId) },
+                                            onCreateFolder = { name -> onCreateFolder(app, name) },
+                                            onOpenNotification = onOpenNotification,
+                                            onDismissNotification = onDismissNotification,
+                                            onReplyNotification = onReplyNotification,
+                                            onPopup = { onAppAction(app, AppAction.POPUP) },
+                                            popupSwipeRight = state.handedness == Handedness.RIGHT,
+                                            onUnarchive = { onUnarchiveApp(app) },
+                                            archivedLabel = state.archivedLabel,
+                                            minimalBadgesOnly = minimalBadgesOnly,
+                                        )
+                                    }
+                                }
+                                repeat((state.columnCount - row.apps.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                             is HomeRow.SectionAppRow -> AppListRow(
                                 app = row.app,
                                 icon = state.appIcons[row.app.key.toCanonicalId()],
@@ -890,6 +1036,16 @@ fun MercuryHomeScreen(
                 }
             }
         }
+    }
+
+    if (notificationDigestVisible) {
+        NotificationDigestSheet(
+            notifications = digestNotifications,
+            onOpenNotification = onOpenNotification,
+            onDismissNotification = onDismissNotification,
+            onOpenNotificationAccess = onOpenNotificationAccess,
+            onDismiss = { notificationDigestVisible = false },
+        )
     }
 }
 
@@ -1036,6 +1192,14 @@ internal sealed interface HomeRow {
         override val contentType get() = "app"
     }
 
+    /** Multi-column row holding one chunked group of contiguous section apps. */
+    data class SectionAppChunkRow(val apps: List<AppEntry>) : HomeRow {
+        override val stableKey get() = "all-chunk:" + apps.joinToString(",") {
+            it.key.toCanonicalId()
+        }
+        override val contentType get() = "app-chunk"
+    }
+
     data class FolderRow(val folder: PopupFolder) : HomeRow {
         override val stableKey get() = "folder:" + folder.id
         override val contentType get() = "folder"
@@ -1066,20 +1230,54 @@ internal sealed interface HomeRow {
 }
 
 /**
- * Rail bucket -> LazyColumn anchor index. The favorites bucket anchors to the
- * widget pager row ([widgetRowCount] is 1 when the pager renders, else 0);
- * each letter anchors to its section header's row index shifted by the same
- * offset. First occurrence wins so a duplicated header cannot shadow an
- * earlier anchor.
+ * Rail bucket -> LazyColumn anchor index. The favorites bucket anchors just
+ * after the optional leading media/widget/pinned-shortcut row
+ * ([leadingRowCount] is 1 when that row renders, else 0); each letter anchors
+ * to its section header's row index shifted by the same offset. In
+ * multi-column mode [rows] must already be chunked. First occurrence wins so
+ * a duplicated header cannot shadow an earlier anchor.
  */
-internal fun computeRailAnchors(rows: List<HomeRow>, widgetRowCount: Int): Map<Char, Int> {
-    val anchors = mutableMapOf(MERCURY_FAVORITES_BUCKET to widgetRowCount)
+internal fun computeRailAnchors(rows: List<HomeRow>, leadingRowCount: Int): Map<Char, Int> {
+    val anchors = mutableMapOf(MERCURY_FAVORITES_BUCKET to leadingRowCount)
     rows.forEachIndexed { index, row ->
         if (row is HomeRow.SectionHeaderRow) {
-            anchors.putIfAbsent(row.letter, index + widgetRowCount)
+            anchors.putIfAbsent(row.letter, index + leadingRowCount)
         }
     }
     return anchors
+}
+
+/**
+ * Groups contiguous section-app rows into chunks of [columnCount] for the
+ * multi-column home list. Favorites, folders, headers and profile rows are
+ * never grouped. Because chunking happens before anchor computation, a letter
+ * anchor remains the plain LazyColumn index of its standalone section-header
+ * item; integrators must pass these chunked rows, not the unchunked model, to
+ * [computeRailAnchors]. Values <= 1 return the input unchanged.
+ */
+internal fun chunkHomeRowsForColumns(rows: List<HomeRow>, columnCount: Int): List<HomeRow> {
+    if (columnCount <= 1) return rows
+    val out = mutableListOf<HomeRow>()
+    var pendingApps = mutableListOf<AppEntry>()
+
+    fun flushPendingApps() {
+        if (pendingApps.isEmpty()) return
+        pendingApps.chunked(columnCount).forEach { chunk ->
+            out.add(HomeRow.SectionAppChunkRow(chunk))
+        }
+        pendingApps = mutableListOf()
+    }
+
+    rows.forEach { row ->
+        if (row is HomeRow.SectionAppRow) {
+            pendingApps.add(row.app)
+        } else {
+            flushPendingApps()
+            out.add(row)
+        }
+    }
+    flushPendingApps()
+    return out
 }
 
 /**
@@ -1132,6 +1330,442 @@ internal fun computeReorderTargetIndex(
 }
 
 // ---------------------------------------------------------------------------
+// Notification digest
+// ---------------------------------------------------------------------------
+
+/** Coarse urgency bucket used by the notification digest sheet. */
+internal enum class NotificationUrgencyBucket {
+    URGENT,
+    STANDARD,
+    LOW,
+}
+
+internal fun notificationUrgencyBucket(priority: NotificationPriority): NotificationUrgencyBucket =
+    when (priority) {
+        NotificationPriority.URGENT, NotificationPriority.HIGH -> NotificationUrgencyBucket.URGENT
+        NotificationPriority.DEFAULT -> NotificationUrgencyBucket.STANDARD
+        NotificationPriority.LOW -> NotificationUrgencyBucket.LOW
+    }
+
+/** Flattens inline notification groups, redaction-safe and newest first. */
+internal fun flattenNotificationDigest(
+    notifications: Map<String, List<NotificationItem>>,
+): List<NotificationItem> =
+    notifications.values
+        .flatten()
+        .filterNot { it.isSensitiveRedacted }
+        .sortedByDescending { it.timestampEpochMs }
+
+/** Buckets in display order; empty buckets are omitted. */
+internal fun groupNotificationsByUrgency(
+    notifications: List<NotificationItem>,
+): List<Pair<NotificationUrgencyBucket, List<NotificationItem>>> =
+    NotificationUrgencyBucket.entries.mapNotNull { bucket ->
+        val items = notifications.filter { notificationUrgencyBucket(it.priority) == bucket }
+        if (items.isEmpty()) null else bucket to items
+    }
+
+private fun notificationUrgencyLabel(bucket: NotificationUrgencyBucket): String =
+    when (bucket) {
+        NotificationUrgencyBucket.URGENT -> "Urgent"
+        NotificationUrgencyBucket.STANDARD -> "Standard"
+        NotificationUrgencyBucket.LOW -> "Low priority"
+    }
+
+/**
+ * Modal notification digest opened from the header bell. Items preserve the
+ * inline-notification interaction contract: tap opens, Dismiss dismisses.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NotificationDigestSheet(
+    notifications: List<NotificationItem>,
+    onOpenNotification: (NotificationItem) -> Unit,
+    onDismissNotification: (NotificationItem) -> Unit,
+    onDismiss: () -> Unit,
+    onOpenNotificationAccess: (() -> Unit)? = null,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+        ) {
+            Text(
+                text = "Notifications",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            if (notifications.isEmpty()) {
+                Text(
+                    text = "No notifications",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                groupNotificationsByUrgency(notifications).forEach { (bucket, items) ->
+                    Text(
+                        text = notificationUrgencyLabel(bucket),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    )
+                    items.forEach { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onOpenNotification(item) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title.ifBlank { item.packageName },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                if (item.text.isNotBlank()) {
+                                    Text(
+                                        text = item.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { onDismissNotification(item) }) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+            }
+            if (onOpenNotificationAccess != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(onClick = onOpenNotificationAccess) {
+                    Text("Notification access")
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reusable app popup sheet
+// ---------------------------------------------------------------------------
+
+/**
+ * UI-module app popup sheet mirroring the host popup's structure. Shortcut
+ * rows are generic so the host can pass its own document type without the ui
+ * module depending on platform search types. The action list keeps Uninstall
+ * immediately beside App info; hosts decide what the callback does (including
+ * hiding system-app uninstall UI upstream when the platform does not offer it).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun <Shortcut> AppPopupSheet(
+    app: AppEntry,
+    icon: ImageBitmap?,
+    notifications: List<NotificationItem>,
+    shortcuts: List<Shortcut>,
+    shortcutsLoading: Boolean,
+    defaultLauncher: Boolean,
+    onOpenNotification: (NotificationItem) -> Unit,
+    onOpenShortcut: (Shortcut) -> Unit,
+    onAppInfo: () -> Unit,
+    onDismiss: () -> Unit,
+    shortcutLabel: (Shortcut) -> String = { it.toString() },
+    onUninstall: () -> Unit = {},
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Monogram(
+                        label = app.effectiveLabel,
+                        seed = app.key.toCanonicalId(),
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = app.effectiveLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = app.key.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Notifications",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (notifications.isEmpty()) {
+                Text(
+                    text = "No notifications",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                notifications.forEach { item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenNotification(item) }
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Shortcuts",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            when {
+                !defaultLauncher -> Text(
+                    text = "Set Mercury as the home app to use shortcuts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                shortcutsLoading -> Text(
+                    text = "Loading shortcuts…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                shortcuts.isEmpty() -> Text(
+                    text = "No shortcuts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                else -> shortcuts.forEach { shortcut ->
+                    Text(
+                        text = shortcutLabel(shortcut),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenShortcut(shortcut) }
+                            .padding(vertical = 10.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onAppInfo) {
+                    Text("App info")
+                }
+                TextButton(onClick = onUninstall) {
+                    Text("Uninstall")
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Media controls and pinned shortcuts
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun MediaControlCard(
+    media: MediaControlUiState,
+    fallbackLabel: String,
+    colors: HomeColors,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = colors.cardBackground),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = media.title?.takeIf { it.isNotBlank() } ?: fallbackLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+                media.artist?.takeIf { it.isNotBlank() }?.let { artist ->
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textFaint,
+                        maxLines = 1,
+                    )
+                }
+            }
+            MediaTransportButton(
+                glyph = "⏮",
+                description = "Previous track",
+                colors = colors,
+                onClick = onPrevious,
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            MediaTransportButton(
+                glyph = if (media.isPlaying) "⏸" else "▶",
+                description = if (media.isPlaying) "Pause" else "Play",
+                colors = colors,
+                onClick = onPlayPause,
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            MediaTransportButton(
+                glyph = "⏭",
+                description = "Next track",
+                colors = colors,
+                onClick = onNext,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaTransportButton(
+    glyph: String,
+    description: String,
+    colors: HomeColors,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .border(1.dp, colors.outline, CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = glyph,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.textPrimary,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PinnedShortcutRow(
+    shortcuts: List<PinnedShortcutUi>,
+    colors: HomeColors,
+    onLaunch: (String) -> Unit,
+    onUnpin: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        shortcuts.forEach { shortcut ->
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.cardBackground)
+                    .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                        onClick = { onLaunch(shortcut.id) },
+                        onLongClick = { onUnpin(shortcut.id) },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = shortcut.label.ifBlank { shortcut.packageName }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (shortcut.icon != null) {
+                    Image(
+                        bitmap = shortcut.icon,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(5.dp)),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Monogram(
+                        label = shortcut.label.ifBlank { shortcut.packageName },
+                        seed = shortcut.id,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    text = shortcut.label.ifBlank { shortcut.packageName },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Header: Niagara-style outlined clock, date/weather, slots and affordances
 // ---------------------------------------------------------------------------
 
@@ -1143,7 +1777,7 @@ private fun AtAGlanceHeader(
     colors: HomeColors,
     onSearchClick: () -> Unit,
     onOpenSettings: (() -> Unit)?,
-    onOpenNotificationAccess: (() -> Unit)?,
+    onBellClick: (() -> Unit)?,
     onClockDoubleTap: (() -> Unit)?,
     onClockTap: () -> Unit = {},
     onDateTap: () -> Unit = {},
@@ -1191,15 +1825,15 @@ private fun AtAGlanceHeader(
         }
         Column(horizontalAlignment = Alignment.End) {
             SearchPill(colors = colors, onClick = onSearchClick)
-            if (onOpenSettings != null || onOpenNotificationAccess != null) {
+            if (onOpenSettings != null || onBellClick != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (onOpenNotificationAccess != null) {
+                    if (onBellClick != null) {
                         GlyphButton(
                             kind = HeaderGlyph.BELL,
-                            description = "Notification access",
+                            description = "Notifications",
                             colors = colors,
-                            onClick = onOpenNotificationAccess,
+                            onClick = onBellClick,
                         )
                     }
                     if (onOpenSettings != null) {
@@ -1882,6 +2516,13 @@ private fun AppListRow(
                     onClick = {
                         menuExpanded = false
                         onAppAction(AppAction.POPUP)
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Uninstall") },
+                    onClick = {
+                        menuExpanded = false
+                        onAppAction(AppAction.UNINSTALL)
                     },
                 )
             }
@@ -2703,13 +3344,18 @@ private fun WidgetPagerRow(
     onPickWidget: () -> Unit = {},
 ) {
     val pagerState = rememberPagerState(pageCount = { slots.size })
-    // The pager needs a bounded height; use the tallest slot's clamped height
-    // so shorter cards simply leave space below. Per-page heights are not
-    // feasible here: HorizontalPager measures every page inside the pager's
-    // own fixed height constraint, and mid-swipe two pages are visible at
-    // once, so no single correct height exists — resizing the pager per page
-    // would reflow the whole LazyColumn below on every page change.
-    val pagerHeightDp = slots.maxOf { it.minHeightDp.coerceIn(120, 320) } + 8
+    // Per-page heights deliberately key off settledPage, not
+    // currentPageOffsetFraction: mid-swipe two pages share the viewport, so
+    // interpolating a single container height has no correct value and causes
+    // the LazyColumn below to oscillate. When the gesture settles the target
+    // snaps to that page's clamped height and animateDpAsState performs one
+    // smooth post-settle resize.
+    val settledPage = pagerState.settledPage.coerceIn(0, slots.lastIndex.coerceAtLeast(0))
+    val settledHeightDp = slots.getOrNull(settledPage)?.minHeightDp?.coerceIn(120, 320) ?: 120
+    val pagerHeight by animateDpAsState(
+        targetValue = (settledHeightDp + 8).dp,
+        label = "widgetPagerHeight",
+    )
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -2752,7 +3398,7 @@ private fun WidgetPagerRow(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(pagerHeightDp.dp),
+                .height(pagerHeight),
             // Keyed by appWidgetId: without this a removed widget leaves its
             // composed page (and host view) recycled into the next slot.
             key = { slots[it].appWidgetId },

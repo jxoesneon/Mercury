@@ -99,6 +99,24 @@
             android:label="@string/widget_picker_label"
             android:theme="@style/Theme.Mercury.Translucent" />
 
+        <!--
+          System-driven pin-shortcut confirmation: when another app calls
+          ShortcutManager.requestPinShortcut, the platform starts THIS activity
+          on the default launcher (action android.content.pm.action.CONFIRM_PIN_SHORTCUT)
+          with a LauncherApps.PinShortcutRequest extra. Must stay exported so the
+          system can deliver the request; it is useless (and harmless) without the
+          home role because LauncherApps.hasShortcutHostPermission() fails closed.
+        -->
+        <activity
+            android:name=".PinShortcutActivity"
+            android:exported="true"
+            android:label="@string/pin_shortcut_label"
+            android:theme="@style/Theme.Mercury.Translucent">
+            <intent-filter>
+                <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
+            </intent-filter>
+        </activity>
+
         <!-- Package / profile / locale changes that invalidate catalog state -->
         <receiver
             android:name=".receivers.SystemStateReceiver"

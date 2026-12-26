@@ -255,6 +255,11 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(catalogTick) {
                     if (catalogTick > 0) refreshSecondaryProfileState()
                 }
+                // Backups export the posture the device was actually in.
+                val activePosture by runtime.profileController.posture.collectAsState()
+                LaunchedEffect(activePosture) {
+                    runtime.store.setCurrentPosture(activePosture)
+                }
                 val storedFavorites by runtime.store.favorites.collectAsState()
                 val hiddenIds by runtime.store.hiddenIds.collectAsState()
                 val renames by runtime.store.renames.collectAsState()
@@ -277,6 +282,8 @@ class MainActivity : ComponentActivity() {
                 val glanceAccessories by runtime.glanceAccessories.collectAsState()
                 val showLaunchMetadata by runtime.store.showLaunchMetadata.collectAsState()
                 val pluginWeather by runtime.pluginController.weather.collectAsState()
+                val mediaControl by runtime.mediaControls.collectAsState()
+                val pinnedShortcuts by runtime.store.pinnedShortcuts.collectAsState()
 
                 var query by homeQueryState
                 var extraDocs by remember { mutableStateOf<Map<String, LocalSearchDocument>>(emptyMap()) }
@@ -700,6 +707,7 @@ class MainActivity : ComponentActivity() {
                         glanceAccessoryLabels = glanceAccessories,
                         showLaunchMetadata = showLaunchMetadata,
                         archivedLabel = getString(R.string.home_archived_marker),
+                        columnCount = profileLayout?.columnCount ?: 1,
                     ),
                     widgetViews = widgetViews,
                     listState = listState,
@@ -826,6 +834,19 @@ class MainActivity : ComponentActivity() {
                             }
                             AppAction.CHANGE_ICON -> iconPickerApp = app
                             AppAction.POPUP -> popupApp = app
+                            AppAction.UNINSTALL -> {
+                                // Never offer to delete the running launcher itself.
+                                if (app.key.packageName != packageName) {
+                                    runCatching {
+                                        startActivity(
+                                            Intent(
+                                                Intent.ACTION_DELETE,
+                                                Uri.parse("package:${app.key.packageName}"),
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }.onFailure { toast(getString(R.string.launch_failed)) }
+                                }
+                            }
                             AppAction.RENAME -> Unit // handled via onRenameApp
                         }
                     },
@@ -857,6 +878,39 @@ class MainActivity : ComponentActivity() {
                     // home pager rather than inside a folder.
                     onPickWidget = {
                         startActivity(Intent(this@MainActivity, WidgetPickActivity::class.java))
+                    },
+                    mediaControl = mediaControl?.let { mc ->
+                        dev.mercury.launcher.ui.MediaControlUiState(
+                            title = mc.trackTitle,
+                            artist = mc.artist,
+                            packageName = mc.appPackageName,
+                            isPlaying = mc.isPlaying,
+                        )
+                    },
+                    onMediaPlayPause = { runtime.mediaPlayPause() },
+                    onMediaNext = { runtime.mediaNext() },
+                    onMediaPrevious = { runtime.mediaPrevious() },
+                    pinnedShortcuts = pinnedShortcuts.map { entry ->
+                        dev.mercury.launcher.ui.PinnedShortcutUi(
+                            id = "${entry.packageName}/${entry.shortcutId}/${entry.profileType.name}",
+                            label = entry.label.ifBlank { entry.packageName },
+                            packageName = entry.packageName,
+                            icon = null,
+                        )
+                    },
+                    onLaunchPinnedShortcut = { compositeId ->
+                        pinnedShortcuts.firstOrNull { entry ->
+                            "${entry.packageName}/${entry.shortcutId}/${entry.profileType.name}" == compositeId
+                        }?.let { entry ->
+                            if (!runtime.launchPinnedShortcut(entry)) {
+                                toast(getString(R.string.shortcut_open_failed))
+                            }
+                        }
+                    },
+                    onUnpinShortcut = { compositeId ->
+                        pinnedShortcuts.firstOrNull { entry ->
+                            "${entry.packageName}/${entry.shortcutId}/${entry.profileType.name}" == compositeId
+                        }?.let { entry -> runtime.unpinShortcut(entry) }
                     },
                     folderWidgetViews = folderWidgetViews,
                     onSwipeUp = {
@@ -1068,6 +1122,20 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         },
+                        // Mercury must never offer to uninstall itself (and the
+                        // system dialog for it would be nonsense mid-launch).
+                        onUninstallEnabled = app.key.packageName != packageName,
+                        onUninstall = {
+                            popupApp = null
+                            runCatching {
+                                startActivity(
+                                    Intent(
+                                        Intent.ACTION_DELETE,
+                                        Uri.parse("package:${app.key.packageName}"),
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.onFailure { toast(getString(R.string.launch_failed)) }
+                        },
                         onDismiss = { popupApp = null },
                     )
                 }
@@ -1107,7 +1175,13 @@ class MainActivity : ComponentActivity() {
         runtime.refreshSystemState()
         runtime.refreshWallpaper()
         refreshSecondaryProfileState()
+        runtime.setMediaMonitoringActive(true)
         resumeTick.intValue++
+    }
+
+    override fun onPause() {
+        super.onPause()
+        runtime.setMediaMonitoringActive(false)
     }
 
     override fun onStop() {
@@ -1380,6 +1454,8 @@ private fun AppPopupSheet(
     onOpenNotification: (NotificationItem) -> Unit,
     onOpenShortcut: (LocalSearchDocument) -> Unit,
     onAppInfo: () -> Unit,
+    onUninstall: () -> Unit = {},
+    onUninstallEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1514,8 +1590,18 @@ private fun AppPopupSheet(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            TextButton(onClick = onAppInfo) {
-                Text(stringResource(R.string.popup_app_info))
+            Row {
+                TextButton(onClick = onAppInfo) {
+                    Text(stringResource(R.string.popup_app_info))
+                }
+                if (onUninstallEnabled) {
+                    TextButton(onClick = onUninstall) {
+                        Text(
+                            stringResource(R.string.popup_uninstall),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
         }
     }

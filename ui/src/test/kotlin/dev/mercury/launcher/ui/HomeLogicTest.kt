@@ -1,5 +1,7 @@
 package dev.mercury.launcher.ui
 
+import dev.mercury.launcher.domain.model.NotificationItem
+import dev.mercury.launcher.domain.model.NotificationPriority
 import io.kotest.matchers.shouldBe
 import org.junit.Test
 
@@ -129,5 +131,55 @@ class HomeLogicTest {
             reorderCount = 3,
             fallbackPitchPx = 50f,
         ) shouldBe 0
+    }
+
+    // ---- notification digest grouping ----
+
+    private fun notification(
+        id: String,
+        priority: NotificationPriority,
+        timestamp: Long = 0L,
+        redacted: Boolean = false,
+    ) = NotificationItem(
+        id = id,
+        packageName = "dev.test",
+        title = id,
+        text = "text",
+        timestampEpochMs = timestamp,
+        isSensitiveRedacted = redacted,
+        priority = priority,
+    )
+
+    @Test
+    fun `digest flattening removes redacted items and sorts newest first`() {
+        val digest = flattenNotificationDigest(
+            mapOf(
+                "one" to listOf(
+                    notification("old", NotificationPriority.DEFAULT, timestamp = 10L),
+                    notification("secret", NotificationPriority.URGENT, timestamp = 99L, redacted = true),
+                ),
+                "two" to listOf(
+                    notification("new", NotificationPriority.LOW, timestamp = 20L),
+                ),
+            ),
+        )
+        digest.map { it.id } shouldBe listOf("new", "old")
+    }
+
+    @Test
+    fun `digest urgency buckets are ordered and omit empty groups`() {
+        val grouped = groupNotificationsByUrgency(
+            listOf(
+                notification("low", NotificationPriority.LOW),
+                notification("high", NotificationPriority.HIGH),
+                notification("urgent", NotificationPriority.URGENT),
+            ),
+        )
+        grouped.map { it.first } shouldBe listOf(
+            NotificationUrgencyBucket.URGENT,
+            NotificationUrgencyBucket.LOW,
+        )
+        grouped[0].second.map { it.id } shouldBe listOf("high", "urgent")
+        grouped[1].second.map { it.id } shouldBe listOf("low")
     }
 }

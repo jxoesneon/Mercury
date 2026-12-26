@@ -379,6 +379,7 @@ class BackupCodecAndImporterTest {
             {"trigger":"x","name":"Name","urlTemplate":"https://x/{q}"},
             {"trigger":"!","name":"Name","urlTemplate":"https://x/{q}"},
             {"trigger":"!x","name":" ","urlTemplate":"https://x/{q}"},
+            {"trigger":"!x","name":"Name","urlTemplate":" "},
             {"trigger":"!x","name":"Name","urlTemplate":"https://x/no-placeholder"},
             {"trigger":"!x","name":"Name","urlTemplate":"https://x/{q}"},
             {"trigger":1,"name":2,"urlTemplate":3}
@@ -401,7 +402,11 @@ class BackupCodecAndImporterTest {
           "privateSpace":{"hasPrivateProfile":"bad","isLocked":true,"entryPointHiddenWhenLocked":false}
         }
         """.trimIndent()
-        MercuryBackupCodec.decodeJson(rich).shouldBeInstanceOf<MercuryBackupV2>()
+        val decodedRich = MercuryBackupCodec.decodeJson(rich).shouldBeInstanceOf<MercuryBackupV2>()
+        // Exactly one bang survives the malformed matrix: trigger dedupe keeps the first
+        // valid "!x" row, which is the placeholder-free static bookmark. Placeholder-free
+        // templates are legitimate bangs; only blank templates are dropped.
+        decodedRich.searchBangs.single().urlTemplate shouldBe "https://x/no-placeholder"
         MercuryBackupCodec.decodeJson("""{"schemaVersion":2}""").shouldBeInstanceOf<MercuryBackupV2>()
         MercuryBackupCodec.decodeJson("""{"schemaVersion":2,"format":"mercury-backup-v2"}""").shouldBeInstanceOf<MercuryBackupV2>()
         MercuryBackupCodec.decodeJson("""{"schemaVersion":0,"format":"mercury-backup-v2"}""").shouldBeInstanceOf<MercuryBackupV2>()
@@ -467,7 +472,10 @@ class BackupCodecAndImporterTest {
         decoded.shouldBeInstanceOf<MercuryBackupV1>()
         decoded.folders.map { it.id } shouldBe listOf("wrong-types", "ok")
         decoded.profiles.map { it.id } shouldBe listOf("wrong-types", "ok")
-        decoded.searchBangs.single().trigger shouldBe "!ok"
+        // The placeholder-free "!x" static bookmark is legitimate and survives decode
+        // alongside the regular "!ok" search bang.
+        decoded.searchBangs.map { it.trigger } shouldBe listOf("!x", "!ok")
+        decoded.searchBangs.first().urlTemplate shouldBe "https://x/no-placeholder"
         MercuryBackupCodec.decodeJson("""{"schemaVersion":1}""").shouldBeInstanceOf<MercuryBackupV1>()
     }
 

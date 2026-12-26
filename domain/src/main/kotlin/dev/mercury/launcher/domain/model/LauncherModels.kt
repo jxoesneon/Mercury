@@ -167,3 +167,56 @@ data class NotificationItem(
         require(timestampEpochMs >= 0L) { "timestampEpochMs must be non-negative" }
     }
 }
+
+/**
+ * Active media-session snapshot backing the home media card. [trackTitle] and
+ * [artist] are nullable because a session can be live before metadata arrives
+ * (or the player may publish none); [appPackageName] identifies the player app
+ * so the card can deep-link back into it.
+ */
+data class MediaControlState(
+    val trackTitle: String?,
+    val artist: String?,
+    val appPackageName: String,
+    val isPlaying: Boolean,
+) {
+    init {
+        require(appPackageName.isNotBlank()) { "appPackageName must not be blank" }
+    }
+}
+
+/**
+ * Per-app usage totals feeding the digital-wellbeing surfaces. All minute
+ * fields are durations in minutes; [minutesToday] is the current-day total
+ * while [minutesWeek] covers the trailing seven-day window including today.
+ */
+data class UsageStatEntry(
+    val packageName: String,
+    val minutesToday: Int,
+    val minutesWeek: Int,
+    val launchCount: Int,
+) {
+    init {
+        require(packageName.isNotBlank()) { "packageName must not be blank" }
+        require(minutesToday >= 0) { "minutesToday must be non-negative" }
+        require(minutesWeek >= 0) { "minutesWeek must be non-negative" }
+        require(launchCount >= 0) { "launchCount must be non-negative" }
+    }
+}
+
+/**
+ * Launcher-pinned shortcut (direct dial, deep link, etc.) scoped to an Android
+ * user profile. [label] may be blank while a pinned shortcut's title is still
+ * resolving, so only the identity fields are validated.
+ */
+data class PinnedShortcutEntry(
+    val shortcutId: String,
+    val packageName: String,
+    val label: String,
+    val profileType: ProfileType,
+) {
+    init {
+        require(shortcutId.isNotBlank()) { "shortcutId must not be blank" }
+        require(packageName.isNotBlank()) { "packageName must not be blank" }
+    }
+}

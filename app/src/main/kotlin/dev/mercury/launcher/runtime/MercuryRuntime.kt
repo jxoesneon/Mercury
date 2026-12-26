@@ -19,8 +19,15 @@ import dev.mercury.launcher.MercuryNotificationListenerService
 import dev.mercury.launcher.R
 import dev.mercury.launcher.core.backup.MercuryBackup
 import dev.mercury.launcher.domain.model.AppEntry
+import dev.mercury.launcher.domain.model.MediaControlState
+import dev.mercury.launcher.domain.model.PinnedShortcutEntry
 import dev.mercury.launcher.domain.model.ProfileType
+import dev.mercury.launcher.domain.model.UsageStatEntry
 import dev.mercury.launcher.domain.port.NotificationPort
+import dev.mercury.launcher.platform.android.MediaControlSnapshot
+import dev.mercury.launcher.platform.android.MediaSessionMonitor
+import dev.mercury.launcher.platform.android.PinShortcutSupport
+import dev.mercury.launcher.platform.android.UsageStatsProvider
 import dev.mercury.launcher.platform.android.AppIconResult
 import dev.mercury.launcher.platform.android.CalendarEventsSearchSource
 import dev.mercury.launcher.platform.android.AndroidUsageStatsAdapter
@@ -42,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Single composition root for the app shell. All components are fail-safe: nothing here
@@ -59,6 +67,7 @@ class MercuryRuntime(appContext: Context) {
     // Quiet (locked/private) profiles are excluded so locked Private Space apps
     // never leak into home or search; they reappear automatically once unlocked.
     val catalogAdapter = LauncherAppsCatalogAdapter(context, includeQuietProfileApps = false)
+    private val profileScanner = dev.mercury.launcher.platform.android.ProfileScanner(context)
     val usageStatsAdapter = AndroidUsageStatsAdapter(context, clock)
     val wallpaperManager = AndroidWallpaperManagerAdapter(context)
     val iconLoader = PlatformIconLoader(context)
@@ -121,6 +130,233 @@ class MercuryRuntime(appContext: Context) {
         policyProvider = { store.wellbeingPolicy.value },
     )
 
+    // region Media controls
+
+    /**
+     * Active media-session monitor, bound through Mercury's notification
+     * listener component (listener access is what authorizes
+     * `MediaSessionManager.getActiveSessions`). Only runs while the home
+     * surface is foregrounded — see [setMediaMonitoringActive].
+     */
+    private val mediaSessionMonitor = MediaSessionMonitor(
+        context,
+        listenerComponent = ComponentName(context, MercuryNotificationListenerService::class.java),
+    )
+
+    private val _mediaControls = MutableStateFlow<MediaControlState?>(null)
+
+    /**
+     * Domain snapshot of the active media session for the home media card, or
+     * null when nothing is playing / listener access is missing / monitoring
+     * is inactive. Transport actions ride on the latest platform snapshot and
+     * are exposed through [mediaPlayPause]/[mediaNext]/[mediaPrevious].
+     */
+    val mediaControls: StateFlow<MediaControlState?> = _mediaControls
+
+    /** Latest platform snapshot, retained so transport actions dispatch to the live controller. */
+    @Volatile
+    private var currentMediaSnapshot: MediaControlSnapshot? = null
+
+    @Volatile
+    private var mediaMonitoringActive = false
+
+    private val mainHandler = android.os.Handler(context.mainLooper)
+
+    /**
+     * INTEGRATION CONTRACT for MainActivity: call with `true` from `onResume`
+     * and `false` from `onPause` so media-session monitoring (and its binder
+     * callbacks) only runs while home is foregrounded. Start/stop are posted
+     * to the main thread as the platform monitor requires.
+     */
+    fun setMediaMonitoringActive(active: Boolean) {
+        if (mediaMonitoringActive == active) return
+        mediaMonitoringActive = active
+        mainHandler.post {
+            // Guard against a pause racing ahead of a queued resume.
+            if (mediaMonitoringActive != active) return@post
+            if (active) {
+                mediaSessionMonitor.start(::onMediaSnapshot)
+            } else {
+                mediaSessionMonitor.stop()
+                currentMediaSnapshot = null
+                _mediaControls.value = null
+            }
+        }
+    }
+
+    private fun onMediaSnapshot(snapshot: MediaControlSnapshot?) {
+        currentMediaSnapshot = snapshot
+        // MediaControlState validates a non-blank appPackageName; a malformed
+        // session degrades to "no card" instead of crashing the collector.
+        _mediaControls.value = snapshot?.let {
+            runCatching {
+                MediaControlState(
+                    trackTitle = it.title,
+                    artist = it.artist,
+                    appPackageName = it.packageName,
+                    isPlaying = it.isPlaying,
+                )
+            }.getOrNull()
+        }
+    }
+
+    /** Play/pause the active session. False when no session is live or the dispatch fails. */
+    fun mediaPlayPause(): Boolean = currentMediaSnapshot?.playPause() ?: false
+
+    /** Skip to the next track. False when no session is live or the dispatch fails. */
+    fun mediaNext(): Boolean = currentMediaSnapshot?.skipNext() ?: false
+
+    /** Skip to the previous track. False when no session is live or the dispatch fails. */
+    fun mediaPrevious(): Boolean = currentMediaSnapshot?.skipPrevious() ?: false
+    // endregion
+
+    // region Usage dashboard
+
+    /** Multi-day per-app usage queries backing the settings Usage section. */
+    val usageStatsProvider = UsageStatsProvider(context)
+
+    private val _usageDashboard = MutableStateFlow<List<UsageStatEntry>>(emptyList())
+
+    /**
+     * Merged per-app usage for the settings Usage section, sorted by minutes
+     * today descending. Empty until [refreshUsageDashboard] runs (and while
+     * usage access is missing).
+     */
+    val usageDashboard: StateFlow<List<UsageStatEntry>> = _usageDashboard
+
+    /**
+     * Recomputes [usageDashboard] off the main thread. Fails closed: without
+     * usage access the dashboard clears rather than throwing.
+     */
+    fun refreshUsageDashboard() {
+        scope.launch(Dispatchers.IO) {
+            if (!usageStatsProvider.hasUsageAccess()) {
+                _usageDashboard.value = emptyList()
+                return@launch
+            }
+            val todayMinutes = usageStatsProvider.queryPerAppUsage(1)
+            val weekMinutes = usageStatsProvider.queryPerAppUsage(7)
+            _usageDashboard.value = mergeUsageEntries(
+                todayMinutes = todayMinutes,
+                weekMinutes = weekMinutes,
+                launchStats = store.launchStats.value,
+            )
+        }
+    }
+    // endregion
+
+    // region Pinned shortcuts
+
+    /** Confirm-pin flow helper: request description, host-permission check, accept. */
+    val pinShortcutSupport = PinShortcutSupport(context)
+
+    /**
+     * Completes a confirmed pin-shortcut request: accepts the system request
+     * FIRST (the request object invalidates once the confirm activity finishes)
+     * and persists a [PinnedShortcutEntry] scoped to the requesting profile.
+     * Returns false when the request is invalid or the platform refuses.
+     */
+    fun acceptPinItemRequest(
+        request: LauncherApps.PinItemRequest?,
+        info: PinShortcutSupport.PinShortcutInfo,
+    ): Boolean {
+        if (!pinShortcutSupport.acceptPinRequest(request)) return false
+        val profileType = request?.let { runCatching { profileTypeForRequest(it) }.getOrNull() }
+            ?: ProfileType.PERSONAL
+        store.addPinnedShortcut(
+            PinnedShortcutEntry(
+                shortcutId = info.shortcutId,
+                packageName = info.packageName,
+                label = info.label,
+                profileType = profileType,
+            ),
+        )
+        return true
+    }
+
+    /**
+     * Best-effort profile attribution for a pin request. ShortcutInfo carries
+     * the owning [UserHandle]; match it against the visible profile handles —
+     * anything unmatched (or unextractable) falls back to PERSONAL, which is
+     * correct for the overwhelmingly common single-user case.
+     */
+    private fun profileTypeForRequest(request: LauncherApps.PinItemRequest): ProfileType {
+        val info = runCatching { request.shortcutInfo }.getOrNull() ?: return ProfileType.PERSONAL
+        val handle = runCatching { info.userHandle }.getOrNull() ?: return ProfileType.PERSONAL
+        return ProfileType.entries.firstOrNull { type ->
+            type != ProfileType.PERSONAL && catalogAdapter.userHandleForProfileType(type) == handle
+        } ?: ProfileType.PERSONAL
+    }
+
+    /**
+     * Launches a stored pinned shortcut through [LauncherApps.startShortcut]
+     * under its owning profile — the same launch path search shortcut results
+     * use. Resolution happens at launch time, so pins survive app updates and
+     * shortcut republishing. Returns false when the service or profile is
+     * missing or the platform refuses.
+     */
+    fun launchPinnedShortcut(entry: PinnedShortcutEntry): Boolean {
+        val apps = context.getSystemService(LauncherApps::class.java) ?: return false
+        val handle = catalogAdapter.userHandleForProfileType(entry.profileType) ?: return false
+        return runCatching {
+            apps.startShortcut(entry.packageName, entry.shortcutId, null, null, handle)
+            true
+        }.getOrDefault(false).also { launched ->
+            // A pin that can no longer launch is dead weight on the home row;
+            // prune it so it can't linger or trigger wrong-profile re-pruning.
+            if (!launched) {
+                store.removePinnedShortcut(entry.packageName, entry.shortcutId, entry.profileType)
+            }
+        }
+    }
+
+    /** Unpins: drops the stored pin (the home-surface visual removal is the integrator's concern). */
+    fun unpinShortcut(entry: PinnedShortcutEntry) {
+        store.removePinnedShortcut(entry.packageName, entry.shortcutId, entry.profileType)
+    }
+
+    /**
+     * Minimal shortcut-change tracking: pins are re-resolved at launch time,
+     * so the only maintenance needed is pruning entries whose owning package
+     * was removed or whose shortcut id the package no longer publishes.
+     */
+    private val pinnedShortcutCallback = object : LauncherApps.Callback() {
+        override fun onPackageRemoved(packageName: String, user: UserHandle) {
+            if (packageName.isBlank()) return
+            // Package removal in one profile must not prune the other profile's
+            // still-valid pins.
+            store.removePinnedShortcutsForPackage(packageName, profileScanner.classifyOrNull(user))
+        }
+
+        override fun onShortcutsChanged(
+            packageName: String,
+            shortcuts: List<android.content.pm.ShortcutInfo>,
+            user: UserHandle,
+        ) {
+            if (packageName.isBlank()) return
+            // Same profile scoping: the shortcuts list is per-user, so pins in
+            // other profiles must survive a re-publish here.
+            val profile = profileScanner.classifyOrNull(user)
+            val pins = store.pinnedShortcuts.value.filter {
+                it.packageName == packageName && (profile == null || it.profileType == profile)
+            }
+            if (pins.isEmpty()) return
+            val liveIds = shortcuts.mapNotNull { runCatching { it.id }.getOrNull() }.toSet()
+            pins.forEach { pin ->
+                if (pin.shortcutId !in liveIds) {
+                    store.removePinnedShortcut(pin.packageName, pin.shortcutId, pin.profileType)
+                }
+            }
+        }
+
+        override fun onPackageAdded(packageName: String, user: UserHandle) {}
+        override fun onPackageChanged(packageName: String, user: UserHandle) {}
+        override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) {}
+        override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) {}
+    }
+    // endregion
+
+
     val profileController = ProfileStateController(context, store)
     val widgetCoordinator = AppWidgetCoordinator(context, store)
 
@@ -167,6 +403,14 @@ class MercuryRuntime(appContext: Context) {
 
     init {
         catalogAdapter.registerCatalogCallback()
+        // Pin-shortcut pruning (package removal / shortcut id withdrawal).
+        // Registration is fail-safe: a missing LauncherApps service or a
+        // refused callback simply leaves pruning off — pins still re-resolve
+        // at launch time.
+        runCatching {
+            context.getSystemService(LauncherApps::class.java)
+                ?.registerCallback(pinnedShortcutCallback)
+        }
         // Live wallpaper palette: subscribe once; refresh() on resume covers
         // changes the colors callback misses.
         wallpaperManager.startColorSync()
@@ -254,17 +498,30 @@ class MercuryRuntime(appContext: Context) {
      * direct call performs synchronous binder IPC on the calling thread.
      */
     fun requestCatalogRefresh() {
-        catalogRefreshJob?.cancel()
-        catalogRefreshJob = scope.launch {
-            kotlinx.coroutines.delay(CATALOG_REFRESH_DEBOUNCE_MS)
-            kotlinx.coroutines.withContext(Dispatchers.IO) {
-                refreshCatalog()
+        // Serialized through a mutex: the previous cancel-then-launch pair was
+        // non-atomic, so two near-simultaneous callers (cold start + package
+        // burst) could each read the pre-cancel job and spawn PARALLEL binder
+        // refreshes. tryLock losers are not dropped — the winner's refresh
+        // already covers their invalidation because it runs AFTER the debounce
+        // window (a coalescing semantic, exactly like the debounce itself).
+        scope.launch {
+            catalogRefreshMutex.withLock {
+                catalogRefreshJob?.cancel()
+                catalogRefreshJob = scope.launch {
+                    kotlinx.coroutines.delay(CATALOG_REFRESH_DEBOUNCE_MS)
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        refreshCatalog()
+                    }
+                }
             }
         }
     }
 
     @Volatile
     private var catalogRefreshJob: Job? = null
+
+    /** Serializes the cancel-then-relaunch pair in [requestCatalogRefresh]. */
+    private val catalogRefreshMutex = kotlinx.coroutines.sync.Mutex()
 
     /**
      * Package-change invalidation hook for the icon cache. The platform icon
